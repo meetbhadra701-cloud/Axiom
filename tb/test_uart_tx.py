@@ -149,3 +149,170 @@ async def test_uart_tx_spec_behavior(dut):
         "back-to-back en on frame-completion edge should start next byte immediately; "
         f"got tx={tx} busy={busy}"
     )
+
+
+FRAME_CYCLES = 10 * CLKS_PER_BIT
+
+
+class UartModel:
+    """Cycle model from SPEC.md. pos is the cycle inside the frame, None when idle."""
+
+    def __init__(self):
+        self.pos = None
+        self.bits = None
+
+    def on_last_cycle(self):
+        return self.pos == FRAME_CYCLES - 1
+
+    def step(self, rst, en, data):
+        if rst:
+            self.pos = None
+        elif self.pos is None:
+            if en:
+                self.bits = frame_bits(data)
+                self.pos = 0
+        elif self.on_last_cycle():
+            # The edge that ends the stop bit also accepts a new byte.
+            if en:
+                self.bits = frame_bits(data)
+                self.pos = 0
+            else:
+                self.pos = None
+        else:
+            self.pos += 1
+        if self.pos is None:
+            return 1, 0
+        return self.bits[self.pos // CLKS_PER_BIT], 1
+
+
+async def check_cycle(dut, model, rst, en, data, label):
+    drive(dut, rst, en, data)
+    want = model.step(rst, en, data)
+    got = await tick(dut)
+    assert got == want, (
+        f"{label}: rst={rst} en={en} data={data:#04x} "
+        f"expected (tx, busy)={want}, got (tx, busy)={got}"
+    )
+
+
+async def start_clean(dut):
+    """Reset for two cycles so each test starts from a known state."""
+    drive(dut, rst=1, en=0, data=0x00)
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await tick(dut)
+    await tick(dut)
+    return UartModel()
+
+
+@cocotb.test()
+async def test_uart_tx_every_cycle(dut):
+    """Compare tx and busy with the model on every cycle, idle cycles included."""
+
+    model = await start_clean(dut)
+    await check_cycle(dut, model, 1, 0, 0x00, "reset")
+
+    # Gaps 1 and 2: stay idle after reset, whatever is on data.
+    for cycle, data in enumerate((0x00, 0x00, 0xFF, 0x00, 0x5A)):
+        await check_cycle(dut, model, 0, 0, data, f"idle after reset {cycle}")
+
+    # Reset wins over en, and that en starts nothing afterwards.
+    await check_cycle(dut, model, 1, 1, 0x00, "reset with en")
+    await check_cycle(dut, model, 0, 0, 0x00, "idle after reset with en")
+
+    # Whole frames with data changed right after the load, then idle.
+    for byte in (0x80, 0x00, 0xFE, 0xFF, 0x01, 0x32):
+        await check_cycle(dut, model, 0, 1, byte, f"load {byte:#04x}")
+        for cycle in range(1, FRAME_CYCLES + 3):
+            await check_cycle(dut, model, 0, 0, ~byte & 0xFF, f"frame {byte:#04x} cycle {cycle}")
+
+    # Reset in the start bit, a data bit and the stop bit; then a clean frame.
+    for at in (2, 5 * CLKS_PER_BIT + 1, 9 * CLKS_PER_BIT + 1):
+        await check_cycle(dut, model, 0, 1, 0x00, f"load before reset at {at}")
+        for cycle in range(1, at):
+            await check_cycle(dut, model, 0, 0, 0x00, f"before reset at {at}, cycle {cycle}")
+        await check_cycle(dut, model, 1, 1, 0xFF, f"reset at {at}")
+        await check_cycle(dut, model, 0, 0, 0x00, f"idle after reset at {at}")
+        await check_cycle(dut, model, 0, 1, 0xC5, f"reload after reset at {at}")
+        for cycle in range(1, FRAME_CYCLES + 1):
+            await check_cycle(dut, model, 0, 0, 0x00, f"frame after reset at {at}, cycle {cycle}")
+
+    # Random cycles, with en also random on the edge that ends the stop bit.
+    rng = random.Random(0xB47)
+    for cycle in range(1200):
+        rst = int(rng.randrange(150) == 0)
+        en = rng.randrange(2)
+        await check_cycle(dut, model, rst, en, rng.randrange(256), f"random {cycle}")
+
+
+@cocotb.test()
+async def test_uart_tx_en_on_completion_edge(dut):
+    """0xFF offered on the edge that ends the stop bit is sent with no idle gap."""
+
+    model = await start_clean(dut)
+    await check_cycle(dut, model, 1, 0, 0x00, "cycle 1")
+    await check_cycle(dut, model, 0, 1, 0xFE, "cycle 2")
+    for cycle in range(3, 42):
+        await check_cycle(dut, model, 0, 0, 0x00, f"cycle {cycle}")
+    await check_cycle(dut, model, 0, 1, 0xFF, "cycle 42")
+    for cycle in range(43, 43 + FRAME_CYCLES):
+        await check_cycle(dut, model, 0, 0, 0x00, f"cycle {cycle}")
+
+
+async def send_chain(dut, model, frames, label, noise=None):
+    """Load each byte on the edge that ends the previous stop bit, then go idle.
+
+    With noise (a random.Random), en and data are random at every edge where en
+    must be ignored; otherwise en is low and data is 0x00 there.
+    """
+    for index, byte in enumerate(frames):
+        await check_cycle(dut, model, 0, 1, byte, f"{label}: load {index} ({byte:#04x})")
+        for cycle in range(1, FRAME_CYCLES):
+            en = noise.randrange(2) if noise else 0
+            data = noise.randrange(256) if noise else 0x00
+            await check_cycle(dut, model, 0, en, data, f"{label}: frame {index} cycle {cycle}")
+    for cycle in range(3):
+        await check_cycle(dut, model, 0, 0, 0xFF, f"{label}: idle {cycle} after the last frame")
+
+
+@cocotb.test()
+async def test_uart_tx_back_to_back(dut):
+    """Chains of frames with no idle gap, compared with the model on every cycle."""
+
+    model = await start_clean(dut)
+
+    # GAPS.md 1 and 2 are the first two; then longer chains.
+    for frames in (
+        (0x80, 0x01),
+        (0x00, 0x01),
+        (0x55, 0xAA, 0x00, 0xFF, 0x01, 0x80),
+        (0xFF, 0xFF, 0x00, 0x00, 0x7F, 0xFE),
+    ):
+        await check_cycle(dut, model, 1, 0, 0x00, "reset before chain")
+        await send_chain(dut, model, frames, "chain " + " ".join(f"{b:02x}" for b in frames))
+
+    # en held high with data changing every cycle: only the completion edge loads.
+    for cycle in range(5 * FRAME_CYCLES):
+        await check_cycle(dut, model, 0, 1, (cycle * 37 + 0x5B) & 0xFF, f"en held high, cycle {cycle}")
+    await check_cycle(dut, model, 0, 0, 0x00, "en low after being held high")
+
+    # en one edge too early is ignored, so the module goes idle.
+    await check_cycle(dut, model, 0, 1, 0xC3, "load before early en")
+    for cycle in range(1, FRAME_CYCLES):
+        en = int(cycle == FRAME_CYCLES - 1)
+        await check_cycle(dut, model, 0, en, 0x00, f"early en, cycle {cycle}")
+    for cycle in range(3):
+        await check_cycle(dut, model, 0, 0, 0x00, f"idle {cycle} after early en")
+
+    # Reset wins over en on the completion edge too.
+    await check_cycle(dut, model, 0, 1, 0x3C, "load before reset on completion edge")
+    for cycle in range(1, FRAME_CYCLES):
+        await check_cycle(dut, model, 0, 0, 0x00, f"before reset on completion edge, cycle {cycle}")
+    await check_cycle(dut, model, 1, 1, 0x00, "reset with en on completion edge")
+    for cycle in range(3):
+        await check_cycle(dut, model, 0, 0, 0x00, f"idle {cycle} after reset on completion edge")
+
+    # Random chains with random en and data at the edges that must ignore them.
+    rng = random.Random(0xB2B)
+    for number in range(6):
+        frames = [rng.randrange(256) for _ in range(rng.randrange(3, 8))]
+        await send_chain(dut, model, frames, f"random chain {number}", noise=rng)

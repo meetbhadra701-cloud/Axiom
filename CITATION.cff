@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If Axiom helps your work, please cite the software, and the paper for the method."
+title: "Axiom: independent verification and test grading for Verilog"
+type: software
+authors:
+  - family-names: Bhadra
+    given-names: Meet
+version: "2.0.0"
+license: Apache-2.0
+repository-code: "https://github.com/meetbhadra701-cloud/Axiom"
+keywords: [verilog, cocotb, mutation testing, hardware verification, agent skills]
+preferred-citation:
+  type: article
+  title: "GateTruth: Auditing the Rigor of RTL Design Benchmarks via Mutation Testing"
+  authors:
+    - family-names: Bhadra
+      given-names: Meet
+  year: 2026
+  identifiers:
+    - type: doi
+      value: "10.48550/arXiv.2608.12635"
+  url: "https://arxiv.org/abs/2608.12635"

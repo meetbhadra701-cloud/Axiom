@@ -1,5 +1,5 @@
 // counter.v — 8-bit synchronous up-counter with enable and synchronous active-high reset.
-// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 only (CLAUDE.md §3).
+// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 only.
 //
 // Behavior, per rising edge of clk (priority: reset > enable > hold):
 //   rst==1            -> count <= 0

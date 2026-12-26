@@ -1,31 +1,33 @@
-# Makefile - Cocotb + Verilator
-SIM ?= icarus
-DUT ?= moving_avg
-TOPLEVEL_LANG ?= verilog
-.DEFAULT_GOAL := sim
-SIM_BUILD ?= /tmp/axiom-$(DUT)-sim_build
-SDKROOT ?= $(shell xcrun --show-sdk-path 2>/dev/null)
-export SDKROOT
+# Axiom library: run the tests and checks on the example modules.
+#
+#   make list            every module
+#   make sim DUT=fifo    run one module's tests
+#   make verify DUT=fifo tests, build check and planted faults, with a report
+#   make all-sim         run the tests of every module
+#   make all-verify      verify every module (a few minutes)
+#
+# Needs Python 3.9+, Icarus Verilog, Yosys and cocotb 2.x: make doctor
 
-empty :=
-space := $(empty) $(empty)
-escape_spaces = $(subst $(space),\$(space),$(1))
+DUT    ?= counter
+PYTHON ?= python3
+AXIOM   = $(PYTHON) skills/axiom-verilog/scripts/axiom.py
+MODULES = $(sort $(basename $(notdir $(wildcard rtl/*.v))))
 
-REPO_ROOT := $(call escape_spaces,$(CURDIR))
-COCOTB_MAKEFILES := $(call escape_spaces,$(shell cocotb-config --makefiles))
+# uart_tx is simulated with a short bit time. The default is 868 clocks per bit.
+OPTS_uart_tx = -P CLKS_PER_BIT=4 -P CLKDIV_W=2
 
-VERILOG_SOURCES += $(REPO_ROOT)/rtl/$(DUT).v
-TOPLEVEL = $(DUT)
-COCOTB_TEST_MODULES = test_$(DUT)
-
-ifeq ($(SIM),verilator)
-EXTRA_ARGS += --trace --trace-structs
-endif
-
-export PYTHONPATH := $(CURDIR)/tb:$(PYTHONPATH)
-
-.PHONY: synth
-synth:
-	yosys -s synth/check.ys
-
-include $(COCOTB_MAKEFILES)/Makefile.sim
+.PHONY: list doctor sim verify all-sim all-verify self-test
+sim:
+	@$(AXIOM) sim $(DUT) $(OPTS_$(DUT))
+verify:
+	@$(AXIOM) verify $(DUT) --all $(OPTS_$(DUT))
+list:
+	@echo $(MODULES)
+doctor:
+	@$(AXIOM) doctor
+all-sim:
+	@$(foreach m,$(MODULES),$(AXIOM) sim $(m) $(OPTS_$(m)) &&) echo "all $(words $(MODULES)) modules pass"
+all-verify:
+	@$(foreach m,$(MODULES),$(AXIOM) verify $(m) --all $(OPTS_$(m)) &&) echo "all $(words $(MODULES)) modules verified"
+self-test:
+	@$(PYTHON) tests/test_axiom.py

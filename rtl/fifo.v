@@ -1,5 +1,5 @@
 // fifo.v — Parameterizable synchronous FIFO buffer.
-// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 (CLAUDE.md §3).
+// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001.
 //
 // Transparent read: dout is combinational wire from mem[rd_ptr].
 // DEPTH must be a power of 2; PTR_WIDTH = $clog2(DEPTH).

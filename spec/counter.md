@@ -1,6 +1,6 @@
 # Spec — `counter`: 8-bit Synchronous Up-Counter
 
-**Status:** authoritative. This file is ground truth (CLAUDE.md §2). If anything here is
+**Status:** authoritative. This file is ground truth. If anything here is
 ambiguous, the Architect must ask the human in `bus/status.md` rather than guess.
 
 ## 1. Overview
@@ -55,7 +55,7 @@ The counter's value is only defined after at least one synchronous reset. The Ve
 is expected to assert `rst` for one or more cycles at the start of any test before
 relying on `count`.
 
-## 8. Synthesis constraints (CLAUDE.md §3)
+## 8. Synthesis constraints
 
 - Sequential logic in a single `always @(posedge clk)` block, non-blocking assignment.
 - No `initial`, no `#` delays, no inferred latches.

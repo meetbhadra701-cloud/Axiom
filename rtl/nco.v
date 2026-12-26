@@ -1,5 +1,5 @@
 // nco.v — Numerically Controlled Oscillator (DDS phase accumulator).
-// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 (CLAUDE.md §3).
+// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001.
 //
 // phase_out += phase_inc each enabled clock edge, wrapping modulo 2^PHASE_WIDTH.
 // High bits of phase_out form a sawtooth; feed to a sine LUT for DDS sine output.

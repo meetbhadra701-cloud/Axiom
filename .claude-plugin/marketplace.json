@@ -1,0 +1,17 @@
+{
+  "name": "axiom",
+  "description": "Verilog checked by tests that never saw the code, and tests checked by planted faults.",
+  "owner": { "name": "Meet Bhadra", "email": "mbhadra@ucsc.edu", "url": "https://github.com/meetbhadra701-cloud" },
+  "plugins": [
+    {
+      "name": "axiom-verilog",
+      "source": "./",
+      "description": "Write and verify Verilog modules with independent cocotb tests, then plant faults to show which bugs the tests would miss.",
+      "version": "2.0.0",
+      "author": { "name": "Meet Bhadra", "email": "mbhadra@ucsc.edu", "url": "https://github.com/meetbhadra701-cloud" },
+      "license": "Apache-2.0",
+      "category": "development",
+      "keywords": ["verilog", "systemverilog", "rtl", "fpga", "asic", "cocotb", "yosys", "verification", "testbench", "mutation-testing"]
+    }
+  ]
+}

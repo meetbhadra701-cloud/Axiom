@@ -1,44 +1,119 @@
 # Axiom
 
-An autonomous, multi-agent AI pipeline that writes, simulates, and verifies synthesizable
-Verilog hardware. Two AI agents collaborate in **one shared repo**, coordinating through
-human-gated `bus/` files:
+**Your testbench passes. Would it still pass if the design were broken?**
 
-- **The Architect** (Claude Code, see [`CLAUDE.md`](CLAUDE.md)) — designs the RTL in `rtl/`.
-- **The Verifier** (Codex, see `AGENTS.md`) — writes cocotb tests in `tb/` and runs them.
+Axiom plants small bugs in your Verilog, one at a time, and reruns your
+[cocotb](https://www.cocotb.org) tests on each. Then it shows you the bugs that got past them.
 
-The loop is **turn-based and human-gated**: the Architect writes → a human approves →
-the Verifier tests → a human approves → the Architect fixes, and so on. Neither agent
-starts the next cycle on its own, and neither edits the other's files.
-
-## Layout
-
-```
-spec/spec.md   source of truth (the design spec)
-rtl/<mod>.v    Architect's synthesizable Verilog
-tb/test_*.py   Verifier's cocotb tests        (Verifier-owned)
-Makefile       cocotb + simulator driver      (Verifier-owned)
-synth/check.ys Yosys synthesis self-check     (Architect)
-bus/           to_architect.md / to_verifier.md / status.md  (shared coordination)
-```
-
-## Toolchain
-
-- **Icarus Verilog** (`iverilog`) — simulation (cocotb default `SIM=icarus`).
-- **Verilator** — alternative simulator.
-- **Yosys** — synthesis + `check -assert` (no latches/loops/multi-driven nets).
-- **cocotb** (Python) — testbench framework, installed in a `.venv` outside the repo.
+## Set it up in a minute
 
 ```bash
-# synthesis self-check (Architect)
-yosys -s synth/check.ys
-
-# simulate (Verifier; once a tb/test_<mod>.py + Makefile exist)
-source ../.venv/bin/activate
-make            # or: make SIM=icarus
+curl -fsSL https://raw.githubusercontent.com/meetbhadra701-cloud/Axiom/v2/install.sh | sh
+axiom demo
 ```
 
-## First module
+The first line installs what's missing: Icarus Verilog, Yosys, cocotb and the `axiom` command.
+It may ask for your password. [Read the script first](install.sh) if you like.
+No curl? Start the line with `wget -qO-` in place of `curl -fsSL`.
 
-`counter` — an 8-bit synchronous up-counter with enable and synchronous active-high
-reset. See [`spec/spec.md`](spec/spec.md). Small by design, to prove the loop end-to-end.
+`axiom demo` takes about 10 seconds. It breaks a small UART whose tests all pass:
+
+```text
+uart_tx: the tests caught 8 of 10 planted faults (80.0%), missed 2
+  3 more changed nothing you could see from outside (proved), so they don't count
+  MISSED  M029 line 49: constant changed: `tx <= 1'b0;`
+          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3.
+          Then tx should be 1, as in your design. With the fault it's 0.
+  MISSED  M031 line 50: constant changed: `busy <= 1'b1;`
+          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3.
+          Then busy should be 0, as in your design. With the fault it's 1.
+```
+
+So these tests would pass a UART whose line is stuck low while it has nothing to send.
+
+| System | Setup |
+|---|---|
+| Ubuntu 24.04 and 22.04 | Tested on clean machines: 26 and 40 seconds |
+| macOS with Homebrew, Debian, Fedora, Arch | The script handles them, but I haven't been able to test them yet |
+| Windows | Use Ubuntu in WSL |
+| Linux on ARM | cocotb has no ready-made package there, so setup stops and says so |
+
+## Run it on your own design
+
+Go to your project folder and name a module:
+
+```bash
+axiom mutate fifo
+```
+
+It finds the file that defines `fifo`, the files that one needs, and its tests: `test_fifo.py`,
+in any folder. If it can't find something, it tells you which option to add. In a
+[Tiny Tapeout](https://tinytapeout.com) project, plain `axiom mutate` is enough.
+
+For each miss you get the line, the change, and a short run of inputs that shows it. Add those
+inputs to your tests, check the output against your spec, and run it again. Axiom also names any
+output that your tests never look at.
+
+`axiom verify fifo` does the same and saves a report in `reports/`. Everything else it writes is
+in `.axiom/`, which git ignores.
+
+You need cocotb tests that pass. If you have none, an AI agent can write them with the skill below.
+
+## Use it from an AI agent
+
+In Claude Code:
+
+```text
+/plugin install axiom-verilog --marketplace meetbhadra701-cloud/Axiom
+```
+
+In Codex, Cursor and others:
+
+```bash
+npx skills add meetbhadra701-cloud/Axiom
+```
+
+Then ask: *"Is my FIFO testbench any good?"* or *"Write and verify a debouncer."*
+
+When the agent writes a module, it hands the tests to a second agent that sees only the spec
+and the port list, so the tests can't repeat a mistake in the code.
+
+## What it found in 25 modules
+
+This repository has 25 small modules (FIFO, UART, arbiter, FIR and so on). All their tests
+passed in June 2026. Axiom then planted every one-line fault it knows:
+
+| | |
+|---|---|
+| Faults planted | 661 |
+| Real, after 24 were proved harmless and 1 didn't compile | 636 |
+| Caught by the June tests | 629 |
+| Missed: 6 in `uart_tx`, 1 in `mac` | 7 |
+
+Both test files have since been fixed, and now all 636 are caught. `make verify DUT=mac`
+in a clone of this repository repeats a row. [Every number, and how it was made](docs/results.md).
+
+## What it can't tell you
+
+- Whether your design is right. 100% means that no planted fault got past the tests, not that
+  they check everything.
+- Anything about timing, clock crossings or a real board. It handles one clock domain.
+- Anything about VHDL, UVM or testbenches written in Verilog alone.
+- What some faults on big designs mean. They end as "unclear": no test noticed, and no proof came
+  in time. They count against the score, so read those lines yourself.
+
+## Where the idea comes from
+
+Planting faults to grade tests is called mutation testing. [MCY](https://github.com/YosysHQ/mcy)
+from YosysHQ does it for Verilog with formal checks that you set up yourself, which gives you
+more control. My paper on the method is
+[GateTruth](https://arxiv.org/abs/2608.12635) (arXiv:2608.12635).
+
+## Questions, comments, concerns
+
+Email me at [mbhadra@ucsc.edu](mailto:mbhadra@ucsc.edu), or
+[open an issue](https://github.com/meetbhadra701-cloud/Axiom/issues/new/choose). If you tried
+it, please [tell me what it found](https://github.com/meetbhadra701-cloud/Axiom/issues/new?template=used-it.yml),
+even if that's nothing. The tool sends nothing back, so that's the only way I find out.
+
+Meet Bhadra. [Contributing](CONTRIBUTING.md). Apache-2.0 license.

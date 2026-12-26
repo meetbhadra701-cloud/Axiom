@@ -1,5 +1,5 @@
 // lfsr.v — Galois-form maximal-length LFSR.
-// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 (CLAUDE.md §3).
+// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001.
 //
 // Galois step: next = (state >> 1) ^ (state[LSB] ? POLY : 0)
 // Default POLY=16'hB400 gives a period-65535 sequence for WIDTH=16.

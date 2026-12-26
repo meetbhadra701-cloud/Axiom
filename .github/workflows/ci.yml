@@ -1,0 +1,37 @@
+name: verify
+on:
+  push:
+    branches: [v2, main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  library:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y iverilog yosys verilator
+      - run: pip install "cocotb>=2.0,<3"
+      - run: make doctor
+      - if: matrix.group == 0
+        run: make self-test
+      - name: Verify a quarter of the library
+        run: |
+          i=0
+          for m in $(make -s list); do
+            if [ $((i % 4)) -eq ${{ matrix.group }} ]; then make verify DUT=$m; fi
+            i=$((i + 1))
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ matrix.group }}
+          path: reports/

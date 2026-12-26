@@ -1,0 +1,43 @@
+name: I used Axiom on my design
+description: Tell me what it found, or what it got wrong. Both help.
+title: "Used on: "
+labels: ["usage-report"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you run it on?
+      description: For example, an SPI master for a course, or a FIFO at work. No code needed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did it find?
+      description: Paste the result table from reports/MODULE.md if you can share it.
+    validations:
+      required: true
+  - type: input
+    id: tools
+    attributes:
+      label: Tool versions
+      description: The "Tools" line at the end of the report.
+  - type: input
+    id: agent
+    attributes:
+      label: Which agent did you use, if any?
+  - type: dropdown
+    id: public
+    attributes:
+      label: May I mention this in the README or a talk?
+      description: This issue is public either way. I only name you elsewhere if you say yes here.
+      options:
+        - "No"
+        - "Yes, without my name"
+        - "Yes, with my name and affiliation as written below"
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Name and affiliation (only if you chose to be named)

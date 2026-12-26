@@ -1,5 +1,5 @@
 // fir.v — Parameterizable direct-form FIR filter with fixed signed coefficients.
-// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001 (CLAUDE.md §3).
+// Authored by the Architect from spec/spec.md. Synthesizable Verilog-2001.
 //
 // On posedge clk, priority: rst > en > hold.
 //   rst: clear delay line d[] and output y to 0.

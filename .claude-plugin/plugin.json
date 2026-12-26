@@ -1,0 +1,10 @@
+{
+  "name": "axiom-verilog",
+  "version": "2.0.0",
+  "description": "Write and verify Verilog modules with independent cocotb tests, then plant faults to show which bugs the tests would miss.",
+  "author": { "name": "Meet Bhadra", "email": "mbhadra@ucsc.edu", "url": "https://github.com/meetbhadra701-cloud" },
+  "homepage": "https://github.com/meetbhadra701-cloud/Axiom",
+  "repository": "https://github.com/meetbhadra701-cloud/Axiom",
+  "license": "Apache-2.0",
+  "keywords": ["verilog", "systemverilog", "rtl", "fpga", "asic", "cocotb", "yosys", "verification", "testbench", "mutation-testing"]
+}

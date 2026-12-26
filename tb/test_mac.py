@@ -109,3 +109,28 @@ async def test_mac_spec_behavior(dut):
         await apply_cycle(dut, 0, 0, 1, 127, 127, expected, f"wrap stress {cycle}")
 
     assert wrap_seen, "wrap stress did not cross signed positive to negative range"
+
+
+@cocotb.test()
+async def test_mac_operand_extremes(dut):
+    """Both ends of each operand range, alone after a reset and then accumulated."""
+
+    drive_inputs(dut, rst=1, clear=0, en=0, a=0, b=0)
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await sample_after_edge(dut)
+
+    a_ends = (-(1 << (A_WIDTH - 1)), -1, 0, 1, (1 << (A_WIDTH - 1)) - 1)
+    b_ends = (-(1 << (B_WIDTH - 1)), -1, 0, 1, (1 << (B_WIDTH - 1)) - 1)
+    pairs = [(a, b) for a in a_ends for b in b_ends]
+
+    # Gap 1 is the first pair: -128 * -128 = +16384, then hold.
+    for a, b in pairs:
+        await apply_cycle(dut, 1, 0, 0, 0, 0, 0, f"reset before {a}*{b}")
+        await apply_cycle(dut, 0, 0, 1, a, b, a * b, f"single product {a}*{b}")
+        await apply_cycle(dut, 0, 0, 0, 0, 0, a * b, f"hold after {a}*{b}")
+
+    expected = 0
+    await apply_cycle(dut, 0, 1, 0, 0, 0, expected, "clear before back-to-back")
+    for a, b in pairs:
+        expected = from_bits(acc_bits(expected + a * b), ACC_WIDTH)
+        await apply_cycle(dut, 0, 0, 1, a, b, expected, f"back-to-back {a}*{b}")

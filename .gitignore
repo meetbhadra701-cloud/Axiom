@@ -6,8 +6,8 @@ __pycache__/
 *.fst
 *.ghw
 results.xml
-# Yosys scratch output
-*.json
 # Python venv (lives in parent folder; ignored if ever placed here)
 .venv/
 venv/
+.axiom/
+/reports/
