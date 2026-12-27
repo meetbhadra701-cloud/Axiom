@@ -109,8 +109,8 @@ own testbenches in Icarus. December 27, 2026:
 
 Version 2.0.0 fails this check: 9 of the 15 faults that it called harmless weren't. Those designs
 have starting values and no reset, use both clock edges, drive one wire twice, or hold code that
-only a simulator sees. None of the 25 modules above does, and their 24 harmless faults hold up in
-the same kind of simulation. Version 2.0.1 fixes all 9.
+only a simulator sees. Version 2.0.1 fixes all 9. The 24 harmless faults in the modules above also
+hold up in the same kind of simulation, so that number didn't change.
 
 ## Read this before you quote a number
 
