@@ -94,6 +94,23 @@ spec, RTL, a blind Verifier, 9 tests. The tests caught 24 of 24 real faults at t
 and 2 more were proved harmless. All files are in
 [the skill's example folder](../skills/axiom-verilog/examples/skid_buffer).
 
+## Can the verdicts be trusted?
+
+`make cross-check` runs Axiom on 29 small designs with things that provers and simulators tend
+to disagree on: starting values, lost resets, two clocks, latches, memories, signed math and so
+on. Their test checks nothing, so all 224 faults get a verdict. A separate script then builds its
+own testbenches in Icarus. December 27, 2026:
+
+| Verdict | Count | Checked by | Contradicted |
+|---|---|---|---|
+| missed | 206 | The printed inputs give exactly the printed outputs | 0 |
+| proved harmless | 6 | 180,000 random cycles show no difference | 0 |
+| unclear | 12 | Nothing. They count against the score | |
+
+The first run of this check, on version 2.0.0, found 5 faults that were called harmless and
+weren't. All were in designs that need a starting value or that drove one wire twice, and none
+were in the 25 modules above. Version 2.0.1 fixes them.
+
 ## Read this before you quote a number
 
 - The faults are small slips made by a program. They stand in for real bugs, and they aren't

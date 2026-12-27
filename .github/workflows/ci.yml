@@ -36,6 +36,18 @@ jobs:
           name: reports-${{ matrix.group }}
           path: reports/
 
+  # Axiom's verdicts against plain simulation
+  cross-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y iverilog yosys
+      - run: pip install "cocotb>=2.0,<3"
+      - run: make cross-check
+
   # install.sh from this commit, then the demo, on systems that start with nothing
   install:
     strategy:

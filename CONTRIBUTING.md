@@ -13,6 +13,8 @@ Questions: [mbhadra@ucsc.edu](mailto:mbhadra@ucsc.edu).
 
 - `make self-test` checks the tool. `make verify DUT=counter` runs one module end to end.
   Both must pass.
+- `make cross-check` compares every verdict on `tests/tricky/` with a plain simulation. Run it
+  after any change to `prove.py`, and add a design there for every wrong verdict you fix.
 - The scripts use only Python's standard library. cocotb is needed only to run tests.
 - The same source must always give the same faults with the same ids.
 - A new example module needs `spec/`, `rtl/` and `tb/` files, a score of 95 or more with

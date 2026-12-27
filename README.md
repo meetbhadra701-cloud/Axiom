@@ -35,7 +35,7 @@ So these tests would pass a UART whose line is stuck low while it has nothing to
 | System | Setup |
 |---|---|
 | Ubuntu 24.04 and 22.04 | Tested on clean machines: 26 and 40 seconds |
-| macOS with Homebrew, Debian, Fedora, Arch | The script handles them, but I haven't been able to test them yet |
+| macOS with Homebrew, Debian 12, Fedora, Arch | Setup and the demo run there [on every change](https://github.com/meetbhadra701-cloud/Axiom/actions) |
 | Windows | Use Ubuntu in WSL |
 | Linux on ARM | cocotb has no ready-made package there, so setup stops and says so |
 
@@ -93,6 +93,10 @@ passed in June 2026. Axiom then planted every one-line fault it knows:
 
 Both test files have since been fixed, and now all 635 are caught. `make verify DUT=mac`
 in a clone of this repository repeats a row. [Every number, and how it was made](docs/results.md).
+
+Don't take Axiom's word for its verdicts either. `make cross-check` runs it on 29 small designs
+that are easy to get wrong, and checks each verdict in a plain simulation that shares no code
+with the part that judges.
 
 ## What it can't tell you
 
