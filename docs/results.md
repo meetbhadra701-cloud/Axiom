@@ -107,9 +107,10 @@ own testbenches in Icarus. December 27, 2026:
 | proved harmless | 6 | 180,000 random cycles show no difference | 0 |
 | unclear | 12 | Nothing. They count against the score | |
 
-The first run of this check, on version 2.0.0, found 5 faults that were called harmless and
-weren't. All were in designs that need a starting value or that drove one wire twice, and none
-were in the 25 modules above. Version 2.0.1 fixes them.
+Version 2.0.0 fails this check: 9 of the 15 faults that it called harmless weren't. Those designs
+have starting values and no reset, use both clock edges, drive one wire twice, or hold code that
+only a simulator sees. None of the 25 modules above does, and their 24 harmless faults hold up in
+the same kind of simulation. Version 2.0.1 fixes all 9.
 
 ## Read this before you quote a number
 
