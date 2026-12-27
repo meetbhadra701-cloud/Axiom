@@ -2,9 +2,11 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -38,6 +40,12 @@ async def t(dut):
         await RisingEdge(dut.clk); await Timer(1, unit="ns")
         q = 0 if rst else (q + en) % 10
         assert int(dut.q.value) == q
+"""
+NULL = """import cocotb
+from cocotb.triggers import Timer
+@cocotb.test()
+async def t(dut):
+    await Timer(1, unit="ns")
 """
 WEAK = GOOD.replace("range(200)", "range(5)")
 
@@ -161,6 +169,116 @@ class EndToEnd(unittest.TestCase):
         r = cli("mutate", "--all", cwd=self.dir)
         self.assertIn("(0.0%)", r.stdout, r.stdout + r.stderr)
         self.assertNotIn("proved", r.stdout, "a wrapper without ports must not make faults look harmless")
+
+    def write(self, rtl, tb):
+        (self.dir / "rtl/c.v").write_text(rtl)
+        (self.dir / "tb/test_c.py").write_text(tb)
+
+    def survivors(self, src, name="c", extra=(), files=()):
+        """Verdicts for a design whose test checks nothing, so that every fault reaches the judge."""
+        d = Path(tempfile.mkdtemp(dir=self.dir))
+        (d / f"{name}.v").write_text(src)
+        for f, text in files:
+            (d / f).write_text(text)
+        (d / f"test_{name}.py").write_text(NULL)
+        r = cli("mutate", name, "--all", *extra, cwd=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = json.loads((d / ".axiom" / name / "mutation.json").read_text())["rows"]
+        return {row["after"]: row for row in rows}
+
+    def test_starting_values_are_not_harmless(self):
+        """No reset: a changed starting value shows, and so does a flag that can't be set."""
+        got = self.survivors("module c(input clk, input d, output reg seen);\ninitial seen = 1'b0;\n"
+                             "always @(posedge clk) if (d) seen <= 1'b1;\nendmodule\n")
+        self.assertTrue(got)
+        self.assertEqual({r["verdict"] for r in got.values()}, {"missed"}, got)
+
+    def test_power_up_assumption_is_reported(self):
+        """Without a reset, two copies of one register can power up apart, and stay so until `en`."""
+        src = ("module c(input clk, input en, input d, output q, output same);\nreg a, b;\n"
+               "always @(posedge clk) %sbegin a <= d; b <= d; end\n"
+               "assign q = a; assign same = a & b;\nendmodule\n")
+        fault = "assign q = a; assign same = a | b;"
+        always, gated = (self.survivors(src % cond)[fault] for cond in ("", "if (en) "))
+        self.assertEqual((always["verdict"], "assumes" in always), ("equivalent", False))
+        self.assertEqual((gated["verdict"], "assumes" in gated), ("equivalent", True))
+
+    def test_wire_index_on_the_left_is_left_alone(self):
+        src = "module c(input a, output [1:0] y);\nassign y[0] = a;\nassign y[1] = ~a;\nendmodule\n"
+        self.assertEqual({m.kind for m in mutants.generate(src)}, {"inversion"})
+
+    def test_memory_does_not_block_the_proof(self):
+        got = self.survivors("module c(input clk, input rst, input wr, input [3:0] d, input [1:0] a, output reg [3:0] q);\n"
+                             "reg [3:0] m [0:3];\nalways @(posedge clk) begin\nif (wr) m[a] <= d;\n"
+                             "if (rst) q <= 4'd0; else q <= wr ? d : m[a];\nend\n"
+                             "wire off = 1'b0;\nwire [3:0] unused = d & {4{off}};\nendmodule\n", extra=["--lines", "7-8"])
+        self.assertEqual({r["verdict"] for r in got.values()}, {"equivalent"}, got)
+
+    def test_memory_file_reaches_the_judge(self):
+        got = self.survivors("module c(input clk, input [1:0] a, output reg [3:0] q);\nreg [3:0] m [0:3];\n"
+                             'initial $readmemh("m.hex", m);\nalways @(posedge clk) q <= m[a] + 4\'d1;\nendmodule\n',
+                             files=[("m.hex", "1 5 9 c\n")])
+        self.assertEqual({r["verdict"] for r in got.values()}, {"missed"}, got)
+
+    def test_long_counter(self):
+        got = self.survivors("module c(input clk, input rst, input en, output reg hit);\nreg [12:0] n;\n"
+                             "always @(posedge clk) begin\nif (rst) n <= 13'd0; else if (en) n <= n + 13'd1; else n <= 13'd0;\n"
+                             "hit <= n == 13'd5000;\nend\nendmodule\n", extra=["--lines", "5"])
+        self.assertEqual(got["hit <= n == 13'd5001;"]["verdict"], "missed")
+
+    def test_unseeded_random_tests_score_the_same_twice(self):
+        self.write(COUNTER, GOOD.replace("    random.seed(1)\n", "").replace("range(200)", "range(12)"))
+        runs = [cli("mutate", "c", cwd=self.dir).stdout for _ in range(2)]
+        self.assertEqual(*runs)
+
+    def test_only_its_own_folder_is_written(self):
+        d = self.dir / "my chip project"
+        (d / "rtl files").mkdir(parents=True)
+        (d / "rtl files" / "c.v").write_bytes(COUNTER.replace("// a", "// \u00b5s, a").encode("latin-1"))
+        (d / "test_c.py").write_text(GOOD)
+        before = {f: f.read_bytes() for f in d.rglob("*") if f.is_file()}
+        r = cli("mutate", "rtl files/c.v", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        after = {f: f.read_bytes() for f in d.rglob("*") if f.is_file() and ".axiom" not in f.parts}
+        self.assertEqual(before, after)
+
+    def test_interrupt_leaves_nothing_behind(self):
+        self.write(COUNTER, GOOD.replace("range(200)", "range(10**9)"))
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp")}
+        (self.dir / "tmp").mkdir()
+        p = subprocess.Popen([sys.executable, str(SCRIPTS / "axiom.py"), "mutate", "c"], cwd=self.dir, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(4)
+        p.send_signal(signal.SIGINT)
+        out, _ = p.communicate(timeout=10)
+        self.assertIn("Stopped", out)
+        self.assertEqual(p.returncode, 130)
+        self.assertEqual(list((self.dir / "tmp").iterdir()), [])
+        time.sleep(0.5)
+        left = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        self.assertNotIn(str(self.dir), left)
+
+    def test_messages_say_what_to_do(self):
+        self.write(COUNTER, GOOD)
+        for args, want in ((["mutate", "d"], "--rtl PATH"), (["mutate", "c", "--jobs", "0"], "whole number"),
+                           (["mutate", "c", "--clock", "ck"], "clk, rst, en"), (["mutate", "c", "--root", "nope"], "no folder")):
+            r = cli(*args, cwd=self.dir)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(want, r.stderr)
+        self.write(COUNTER.replace("begin", "begin begin"), GOOD)
+        self.assertIn("did not compile", cli("verify", "c", cwd=self.dir).stderr)
+
+    def test_uninstall(self):
+        home = self.dir / "home"
+        shutil.copytree(SCRIPTS.parent, home / "share" / "axiom" / "skill", ignore=shutil.ignore_patterns(".axiom", "__pycache__"))
+        (home / "share" / "axiom" / "axiom").write_text("#!/bin/sh\n")
+        (home / "bin").mkdir()
+        (home / "bin" / "axiom").symlink_to(home / "share" / "axiom" / "axiom")
+        env = {**os.environ, "XDG_DATA_HOME": str(home / "share"), "PATH": f"{home / 'bin'}:{os.environ['PATH']}"}
+        r = subprocess.run([sys.executable, str(home / "share" / "axiom" / "skill" / "scripts" / "axiom.py"), "uninstall", "--yes"],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([list((home / x).iterdir()) for x in ("bin", "share")], [[], []])
 
     def test_demo(self):
         r = cli("demo", cwd=self.dir)

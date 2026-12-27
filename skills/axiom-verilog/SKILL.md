@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Needs Python 3.9+, Icarus Verilog, Yosys and cocotb 2.x on Linux, macOS or WSL. Verilator is optional. Works with one agent or two.
 metadata:
   author: Meet Bhadra
-  version: "2.0.0"
+  version: "2.0.1"
 ---
 
 # Axiom: Verilog checked by someone who never saw the code

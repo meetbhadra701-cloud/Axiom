@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Bhadra
     given-names: Meet
-version: "2.0.0"
+version: "2.0.1"
 license: Apache-2.0
 repository-code: "https://github.com/meetbhadra701-cloud/Axiom"
 keywords: [verilog, cocotb, mutation testing, hardware verification, agent skills]

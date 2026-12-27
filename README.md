@@ -15,6 +15,7 @@ axiom demo
 The first line installs what's missing: Icarus Verilog, Yosys, cocotb and the `axiom` command.
 It may ask for your password. [Read the script first](install.sh) if you like.
 No curl? Start the line with `wget -qO-` in place of `curl -fsSL`.
+To remove Axiom again: `axiom uninstall`.
 
 `axiom demo` takes about 10 seconds. It breaks a small UART whose tests all pass:
 
@@ -76,7 +77,7 @@ npx skills add meetbhadra701-cloud/Axiom
 Then ask: *"Is my FIFO testbench any good?"* or *"Write and verify a debouncer."*
 
 When the agent writes a module, it hands the tests to a second agent that sees only the spec
-and the port list, so the tests can't repeat a mistake in the code.
+and the port list, so the tests follow the spec and not the code.
 
 ## What it found in 25 modules
 
@@ -85,28 +86,32 @@ passed in June 2026. Axiom then planted every one-line fault it knows:
 
 | | |
 |---|---|
-| Faults planted | 661 |
-| Real, after 24 were proved harmless and 1 didn't compile | 636 |
-| Caught by the June tests | 629 |
+| Faults planted | 659 |
+| Real, after 24 were proved harmless | 635 |
+| Caught by the June tests | 628 |
 | Missed: 6 in `uart_tx`, 1 in `mac` | 7 |
 
-Both test files have since been fixed, and now all 636 are caught. `make verify DUT=mac`
+Both test files have since been fixed, and now all 635 are caught. `make verify DUT=mac`
 in a clone of this repository repeats a row. [Every number, and how it was made](docs/results.md).
 
 ## What it can't tell you
 
 - Whether your design is right. 100% means that no planted fault got past the tests, not that
   they check everything.
-- Anything about timing, clock crossings or a real board. It handles one clock domain.
-- Anything about VHDL, UVM or testbenches written in Verilog alone.
+- Anything about timing, clock crossings or a real board. With latches or more than one clock it
+  still finds misses, but most harmless faults end as "unclear".
+- Anything about VHDL, UVM or testbenches written in Verilog alone. SystemVerilog works as far as
+  Yosys can read it.
 - What some faults on big designs mean. They end as "unclear": no test noticed, and no proof came
   in time. They count against the score, so read those lines yourself.
 
 ## Where the idea comes from
 
-Planting faults to grade tests is called mutation testing. [MCY](https://github.com/YosysHQ/mcy)
+Planting faults to grade tests is called mutation testing. Software engineers have done it since
+the 1970s, and chip companies have paid tools for it. [MCY](https://github.com/YosysHQ/mcy)
 from YosysHQ does it for Verilog with formal checks that you set up yourself, which gives you
-more control. My paper on the method is
+more control. Yosys, its ABC and Icarus Verilog do the hard work inside Axiom too.
+I first used the method to audit public benchmarks, in
 [GateTruth](https://arxiv.org/abs/2608.12635) (arXiv:2608.12635).
 
 ## Questions, comments, concerns

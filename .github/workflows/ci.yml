@@ -1,7 +1,7 @@
 name: verify
 on:
   push:
-    branches: [v2, main]
+    branches: [v2, main, "check/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -35,3 +35,28 @@ jobs:
         with:
           name: reports-${{ matrix.group }}
           path: reports/
+
+  # install.sh from this commit, then the demo, on systems that start with nothing
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: ubuntu-24.04, os: ubuntu-24.04}
+          - {name: ubuntu-22.04, os: ubuntu-22.04}
+          - {name: macos, os: macos-latest}
+          - {name: debian-12, os: ubuntu-24.04, container: "debian:12"}
+          - {name: fedora, os: ubuntu-24.04, container: "fedora:latest"}
+          - {name: arch, os: ubuntu-24.04, container: "archlinux:latest"}
+    name: install (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.name == 'arch'
+        run: pacman -Syu --noconfirm
+      - run: sh install.sh
+      - run: axiom doctor
+      - run: axiom demo
+      - run: sh install.sh  # a second run must change nothing
+      - run: axiom uninstall --yes && ! command -v axiom

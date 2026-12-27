@@ -116,6 +116,11 @@ def _frozen(toks: list[Tok]) -> set[int]:
             if any(toks[k].text in (":", "+:", "-:") for k in range(i, j)):
                 skip.update(range(i, j + 1))
                 i = j
+        elif t == "assign" and "=" in (rest := [k.text for k in toks[i:i + 60]]):
+            # which wire is driven: a change here gives one wire two drivers, not a wrong value
+            j = i + rest.index("=")
+            skip.update(range(i, j + 1))
+            i = j
         elif t == "{":
             # {COUNT{value}}: freeze COUNT
             j = i + 1

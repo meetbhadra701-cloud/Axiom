@@ -1,6 +1,6 @@
 {
   "name": "axiom-verilog",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Write and verify Verilog modules with independent cocotb tests, then plant faults to show which bugs the tests would miss.",
   "author": { "name": "Meet Bhadra", "email": "mbhadra@ucsc.edu", "url": "https://github.com/meetbhadra701-cloud" },
   "homepage": "https://github.com/meetbhadra701-cloud/Axiom",

@@ -42,10 +42,13 @@ def main() -> int:
     # cocotb hands this process's import path to the simulator, so add the tests here
     sys.path.insert(0, job["test_dir"])
     path = os.pathsep.join(p for p in sys.path if p)
+    # one seed for every run, or tests with random inputs would give a new score each time
+    seed = os.environ.get("COCOTB_RANDOM_SEED") or os.environ.get("RANDOM_SEED") or "1"
     try:
         runner.test(
             hdl_toplevel=job["top"], test_module=job["test_module"], build_dir=build,
-            test_dir=build, results_xml=str(results), extra_env={"PYTHONPATH": path},
+            test_dir=build, results_xml=str(results), seed=seed, 
+            extra_env={"PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"},
         )
     except (Exception, SystemExit) as err:
         print(f"AXIOM test run ended early: {err}", file=sys.stderr)

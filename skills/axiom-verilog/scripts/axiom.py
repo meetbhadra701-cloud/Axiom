@@ -8,6 +8,7 @@
   axiom sim MODULE       only run the tests
   axiom check MODULE     only the build check: latches, loops, multiple drivers
   axiom doctor           are the tools installed?
+  axiom uninstall        remove Axiom from this computer
 
 To get tests from someone who never saw the code:
   axiom handoff MODULE   make a folder with the spec and the port list, and no RTL
@@ -30,9 +31,10 @@ import os
 import random
 import re
 import shutil
-import subprocess
+import signal
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -41,8 +43,9 @@ sys.path.insert(0, str(HERE))
 import mutants as mutate_lib  # noqa: E402
 import prove  # noqa: E402
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "axiom"
+TMP = Path(tempfile.gettempdir())
 RESETS = re.compile(r"^(i_|in_)?(a?rst|a?reset|sys_rst|clr)(_?n|_?ni|b)?(_i)?$", re.I)
 CLOCKS = re.compile(r"^(i_|in_)?(clk|clock|sys_clk|aclk)(_i)?$", re.I)
 
@@ -65,7 +68,7 @@ def index(roots: list[Path]) -> dict[str, list[Path]]:
             if name.endswith((".v", ".sv")):
                 path = Path(folder) / name
                 try:
-                    text = mutate_lib.mask(path.read_text(errors="replace"))
+                    text = mutate_lib.mask(text_of(path))
                 except OSError:
                     continue
                 for m in re.finditer(r"^\s*(?:module|package)\s+(?:automatic\s+)?(\w+)", text, re.M):
@@ -76,6 +79,13 @@ def index(roots: list[Path]) -> dict[str, list[Path]]:
 class Project:
     def __init__(self, a):
         self.root = Path(a.root).resolve()
+        if not self.root.is_dir():
+            raise Stop(f"There is no folder {self.root}.")
+        if a.module and re.search(r"\.s?v$", a.module):  # a file: `axiom mutate rtl/fifo.v`
+            a.rtl = a.rtl or (a.module if (self.root / a.module).is_file() else None)
+            a.module = Path(a.module).stem
+        if a.module and not re.fullmatch(r"[A-Za-z_][\w$]*", a.module):
+            raise Stop(f"{a.module!r} can't be a module name. Give the name that follows `module` in the file.")
         tt = self._tiny_tapeout()
         self.dirs = [self.root / "src", self.root / "test"] if tt else [self.root]
         self.mod = a.module or tt.get("design")
@@ -125,7 +135,10 @@ class Project:
 
     @staticmethod
     def _read(p: Path) -> dict:
-        return json.loads(p.read_text()) if p.exists() else {}
+        try:
+            return json.loads(p.read_text()) if p.exists() else {}
+        except ValueError:  # cut short by a crash
+            return {}
 
     def _abs(self, p) -> Path:
         return (self.root / p).resolve()
@@ -193,7 +206,9 @@ class Project:
                            "Choose one with --tb PATH.")
         if "tb" not in self.cfg and not self._abs(f"tb/test_{self.mod}.py").is_file():
             raise Stop(f"No cocotb tests found: there is no test_{self.mod}.py anywhere in {self.root}.\n"
-                       "If the file has another name, point to it with --tb PATH.")
+                       "If the file has another name, point to it with --tb PATH.\n"
+                       "If your testbench is in Verilog, Axiom can't grade it: it runs cocotb tests, which are in Python.\n"
+                       "No tests yet? An AI agent with the Axiom skill can write them from a spec.")
         return self._find("tb", [f"tb/test_{self.mod}.py"], "cocotb test file")
 
     @property
@@ -217,14 +232,14 @@ class Project:
                     if f in files:
                         continue
                     files.append(f)
-                    words = set(re.findall(r"[A-Za-z_]\w*", mutate_lib.mask(f.read_text(errors="replace"))))
+                    words = set(re.findall(r"[A-Za-z_]\w*", mutate_lib.mask(text_of(f))))
                     own = {n for n, fs in self.modules.items() if f in fs}
                     for name in sorted((words & self.modules.keys()) - own):
                         if not any(g in files or g in todo for g in self.modules[name]):
                             todo.append(self._defines(name, near=f))
             # packages first, then everything else, then the file under test
             files = [f for f in dict.fromkeys(files) if f != main]
-            files.sort(key=lambda f: not re.search(r"^\s*package\s", f.read_text(errors="replace"), re.M))
+            files.sort(key=lambda f: not re.search(r"^\s*package\s", text_of(f), re.M))
             self._sources = files + [main]
         return self._sources
 
@@ -239,7 +254,7 @@ class Project:
         """Files that $readmemh and $readmemb load, so that every run can find them."""
         out = {}
         for f in self.sources:
-            for name in re.findall(r"\$readmem[hb]\s*\(\s*\"([^\"]+)\"", f.read_text(errors="replace")):
+            for name in re.findall(r"\$readmem[hb]\s*\(\s*\"([^\"]+)\"", text_of(f)):
                 for base in (self.root, self.tb.parent, f.parent):
                     if (base / name).is_file() and not name.startswith(("/", "..")):
                         out[name] = (base / name).resolve()
@@ -252,11 +267,17 @@ def sha(p: Path) -> str:
 
 
 def run(cmd, timeout=120, **kw):
+    return prove.call(cmd, timeout, **kw)
+
+
+def text_of(p: Path) -> str:
+    """Verilog as text. Latin-1 for old files, since every byte is valid there."""
+    raw = p.read_bytes()
     try:
-        return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
-                              errors="replace", timeout=timeout, **kw)
-    except subprocess.TimeoutExpired:
-        return None
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return text.replace("\r\n", "\n")
 
 
 # ---------------------------------------------------------------- tools
@@ -318,15 +339,32 @@ def interface(p: Project) -> dict:
         files = " ".join(prove.quote(s) for s in p.synth)
         chp = " ".join(f"-chparam {k} {v}" for k, v in p.params.items())
         r = run(["yosys", "-q", "-p", f"read_verilog -sv {inc} {files}; hierarchy -check -top {p.design} {chp}; "
-                 f"rename -top axiom_top; proc; write_json {prove.quote(out)}"], 60)
+                 f"proc; flatten; rename -top axiom_top; write_json {prove.quote(out)}"], 60)
         if r is None or r.returncode:
-            raise Stop("Yosys could not read the design:\n" + ((r.stderr or r.stdout).strip()[-600:] if r else "timeout"))
+            raise Stop("Yosys could not read the design:\n  " + ((r.stderr or r.stdout).strip()[-600:] if r else "timeout")
+                       + "\nYosys reads Verilog and much of SystemVerilog, but not `import` in a module header, interfaces or classes."
+                         "\nIf the simulator accepts this file, convert it with sv2v (github.com/zachjs/sv2v) and use --rtl on the result.")
         m = json.loads(out.read_text())["modules"]["axiom_top"]
     ports = [{"name": n, "dir": d["direction"], "width": len(d["bits"])} for n, d in m["ports"].items()]
     names = [q["name"] for q in ports if q["dir"] == "input"]
-    clock = p.cfg.get("clock") or next((n for n in names if CLOCKS.match(n)), None)
-    reset = p.cfg.get("reset") or next((n for n in names if RESETS.match(n)), None)
+    for key in ("clock", "reset"):
+        if p.cfg.get(key) and p.cfg[key] not in names:
+            raise Stop(f"--{key} {p.cfg[key]}: {p.design} has no input with that name. Its inputs are: {', '.join(names)}.")
+    # what the registers are really wired to beats a guess from the name
+    wired = {"CLK": {}, "ARST": {}}
+    bit = {str(d["bits"][0]): n for n, d in m["ports"].items() if d["direction"] == "input" and len(d["bits"]) == 1}
+    for c in m["cells"].values():
+        for pin, seen in wired.items():
+            name = bit.get(str(c["connections"].get(pin, [None])[0]))
+            if name:
+                key = name, str(c["parameters"].get(pin + "_POLARITY", "1"))[-1] == "0"
+                seen[key] = seen.get(key, 0) + 1
+    usual = {pin: max(seen, key=seen.get) if seen else (None, False) for pin, seen in wired.items()}
+    clock = p.cfg.get("clock") or usual["CLK"][0] or next((n for n in names if CLOCKS.match(n)), None)
+    reset = p.cfg.get("reset") or usual["ARST"][0] or next((n for n in names if RESETS.match(n)), None)
     low = bool(reset and re.search(r"(_n|_ni|n|b)$", re.sub(r"_i$", "", reset, flags=re.I), re.I))
+    if reset and reset == usual["ARST"][0]:
+        low = usual["ARST"][1]
     return {"ports": ports, "clock": clock, "reset": reset, "reset_low": low}
 
 
@@ -384,7 +422,7 @@ spec leaves that case open, write it in QUESTIONS.md.
 
 def sandbox(p: Project) -> Path:
     tag = hashlib.sha256(str(p.root).encode()).hexdigest()[:10]
-    return Path(tempfile.gettempdir()) / "axiom-verifier" / f"{p.mod}-{tag}"
+    return TMP / "axiom-verifier" / f"{p.mod}-{tag}"
 
 
 def cmd_handoff(a):
@@ -399,7 +437,7 @@ def cmd_handoff(a):
     rows = "\n".join(f"| `{q['name']}` | {q['dir']} | {q['width']} |" for q in info["ports"])
     extra = "".join(f"\nTests run with `{k}={v}`." for k, v in p.params.items())
     (box / "INTERFACE.md").write_text(
-        f"# Interface of `{p.mod}`\n\n```verilog\n{header(p.rtl.read_text(), p.mod)}\n```\n\n"
+        f"# Interface of `{p.mod}`\n\n```verilog\n{header(text_of(p.rtl), p.mod)}\n```\n\n"
         f"| Port | Direction | Bits |\n|---|---|---|\n{rows}\n{extra}\n")
     (box / "RULES.md").write_text(RULES.replace("{mod}", p.mod))
     gaps = p.dir / "GAPS.md"
@@ -535,15 +573,8 @@ def simulate(p: Project, py: str, sources: list[Path], work: Path, timeout: floa
            "test_dir": str(p.tb.parent), "test_module": p.tb.stem}
     (work / "job.json").write_text(json.dumps(job))
     t0 = time.time()
-    proc = subprocess.Popen([py, "-B", str(HERE / "simrun.py"), str(work / "job.json")], cwd=work, text=True,
-                            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, 9)
-        out, _ = proc.communicate()
-        rc = "timeout"
+    r = run([py, "-B", HERE / "simrun.py", work / "job.json"], timeout, cwd=work)
+    out, rc = (r.stdout + r.stderr, r.returncode) if r else ("", "timeout")
     m = re.search(r"AXIOM RESULT (.*)", out)
     info = json.loads(m[1]) if m else {"tests": 0, "failed": []}
     return {"status": {0: "pass", 1: "fail", 2: "nobuild", 3: "broken"}.get(rc, rc), "seconds": time.time() - t0,
@@ -551,10 +582,12 @@ def simulate(p: Project, py: str, sources: list[Path], work: Path, timeout: floa
 
 
 def first_failure(log: str) -> str:
+    where = re.findall(r'File "([^"]+\.py)", line (\d+)', log)
     for line in log.splitlines():
         m = re.search(r"((?:Assertion|Value|Type|Attribute|Name|Import|ModuleNotFound|Syntax)Error(?::.*|$)|error: .*)", line)
         if m:
-            return m[1].strip()[:400]
+            text = m[1].strip()[:400]
+            return f"{text} ({Path(where[-1][0]).name}, line {where[-1][1]})" if text.startswith("Syntax") and where else text
     return "\n".join(log.strip().splitlines()[-8:])
 
 
@@ -562,8 +595,14 @@ def baseline(p: Project) -> tuple[str, dict]:
     py = cocotb_python()
     if not py:
         raise Stop(f"No Python with cocotb was found. To install it: sh {HERE / 'setup.sh'}")
-    with tempfile.TemporaryDirectory(prefix="axiom-sim-") as tmp:
-        res = simulate(p, py, p.sources, Path(tmp), 600)
+    slow = threading.Timer(15, lambda: print("Still running the tests on the real design. Axiom gives up after 10 minutes.",
+                                             file=sys.stderr, flush=True))
+    slow.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="axiom-sim-") as tmp:
+            res = simulate(p, py, p.sources, Path(tmp), 600)
+    finally:
+        slow.cancel()
     p.dir.mkdir(parents=True, exist_ok=True)
     (p.dir / "sim.log").write_text(res["log"])
     return py, res
@@ -583,14 +622,16 @@ def hint(log: str) -> str:
 
 def explain(p: Project, res: dict) -> str:
     if res["status"] == "pass":
-        return f"{p.mod}: all {res['tests']} test{'s' * (res['tests'] != 1)} pass"
+        return f"{p.mod}: all {res['tests']} tests pass" if res["tests"] != 1 else f"{p.mod}: its 1 test passes"
     if res["status"] == "nobuild":
-        return f"{p.mod}: the design did not compile. This is not a test result.\n  {first_failure(res['log'])}"
+        bom = p.rtl.read_bytes().startswith(b"\xef\xbb\xbf")
+        return (f"{p.mod}: the design did not compile. This is not a test result.\n  {first_failure(res['log'])}"
+                + ("\n  The file starts with a byte order mark, which Icarus can't read. Save it as UTF-8 without BOM." if bom else ""))
     if res["status"] == "broken":
         return (f"{p.mod}: no test finished. This is a tool or test-file problem, not a hardware bug.\n"
                 f"  {first_failure(res['log'])}{hint(res['log'])}")
     if res["status"] == "timeout":
-        return f"{p.mod}: the simulation did not finish in 600 s"
+        return f"{p.mod}: the simulation did not finish in 10 minutes. Does a test wait for something that never happens?"
     return (f"{p.mod}: {len(res['failed'])} of {res['tests']} tests failed: {', '.join(res['failed'])}\n"
             f"  first failure: {first_failure(res['log'])}{hint(res['log'])}")
 
@@ -612,7 +653,7 @@ def check_outputs(p: Project, py: str, info: dict, limit: float, jobs: int) -> l
     """Hold each output at 0, then at all ones. Tests that still pass aren't looking at it."""
     if p.sim != "icarus" or p.design != p.mod:
         return []
-    src = p.rtl.read_text()
+    src = text_of(p.rtl)
     m = re.search(rf"\bmodule\s+(?:automatic\s+)?{p.mod}\b.*?(?=\bendmodule\b)", mutate_lib.mask(src), re.S)
     if not m:
         return []
@@ -643,7 +684,7 @@ def say_output(o: dict) -> str:
 
 
 def do_mutate(p: Project, py: str, base: dict, a) -> dict:
-    src = p.rtl.read_text()
+    src = text_of(p.rtl)
     everything = mutate_lib.generate(src)
     if not everything:
         raise Stop("Nothing to change was found in this file.")
@@ -665,7 +706,7 @@ def do_mutate(p: Project, py: str, base: dict, a) -> dict:
     def one(m):
         with tempfile.TemporaryDirectory(prefix="axiom-mut-") as tmp:
             f = Path(tmp) / p.rtl.name
-            f.write_text(m.source)
+            f.write_text(m.source, encoding="utf-8")
             r = simulate(p, py, extra + [f], Path(tmp), limit)
             row = {"id": m.id, "kind": m.kind, "what": m.description, "line": m.line,
                    "before": m.before, "after": m.after}
@@ -677,7 +718,7 @@ def do_mutate(p: Project, py: str, base: dict, a) -> dict:
                 return row | {"verdict": "unclear", "why": "proof was turned off"}
             return row | prove.classify(rest + [main], rest + [f], top=p.design, params=p.params, includes=p.includes,
                                         ports=info["ports"], reset=info["reset"], reset_low=info["reset_low"],
-                                        clock=info["clock"], steps=a.steps)
+                                        clock=info["clock"], data=p.data, steps=a.steps)
 
     guess = base["seconds"] * len(chosen) / a.jobs
     print(f"The tests pass on the real design. Trying {len(chosen)} faults"
@@ -753,8 +794,11 @@ def show_mutation(p: Project, res: dict) -> str:
         lines.append(f"  a sample of {res['tried']} out of {res['possible']}, seed {res['seed']}; use --all for every one")
     if c["equivalent"]:
         lines.append(f"  {c['equivalent']} more changed nothing you could see from outside (proved), so they don't count")
+        assumed = sum("assumes" in r for r in res["rows"])
+        if assumed:
+            lines.append(f"  {assumed} of those proofs assume that registers without a reset or starting value power up at 0")
     if c["invalid"]:
-        lines.append(f"  {c['invalid']} did not compile, so they don't count")
+        lines.append(f"  {c['invalid']} could not be built, so they don't count")
     for r in res["rows"]:
         if r["verdict"] in ("missed", "unclear"):
             lines.append(f"  {r['verdict'].upper():8}{r['id']} line {r['line']}: {r['what']}: `{r['after']}`")
@@ -810,8 +854,10 @@ def now() -> str:
 def cmd_verify(a):
     p = Project(a)
     need("iverilog", "yosys", "cocotb")
-    check = do_check(p)
     py, base = baseline(p)
+    if base["status"] not in ("pass", "fail"):
+        raise Stop(explain(p, base))
+    check = do_check(p)
     info = interface(p)
     mut = do_mutate(p, py, base, a) if base["status"] == "pass" else None
     floor = 90.0 if a.min_score is None else a.min_score
@@ -837,7 +883,7 @@ def cmd_verify(a):
               f"{mut['tried']} of {mut['possible']} possible one-line faults were tried"
               + (f" (random sample, seed {mut['seed']})." if mut["seed"] is not None else "."),
               f"{c['caught']} caught, {c['missed']} missed, {c['unclear']} unclear, "
-              f"{c['equivalent']} proved harmless, {c['invalid']} did not compile.",
+              f"{c['equivalent']} proved harmless, {c['invalid']} could not be built.",
               "Unclear ones count against the score.", ""]
         left = [r for r in mut["rows"] if r["verdict"] in ("missed", "unclear")]
         if left:
@@ -888,7 +934,44 @@ def cmd_demo(_):
     return 0
 
 
+# ---------------------------------------------------------------- uninstall
+
+def cmd_uninstall(a):
+    """Undo install.sh, except for the tools that other programs may use."""
+    if HERE != HOME / "skill" / "scripts":
+        raise Stop(f"This copy wasn't installed with install.sh. To remove it, delete {HERE.parent}.")
+    places = {Path(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d} | {Path.home() / ".local" / "bin"}
+    links = sorted(q for d in places for q in (d / "axiom", d / "axiom-verilog")
+                   if q.is_symlink() and os.readlink(q) == str(HOME / "axiom"))
+    print("This removes:\n" + "\n".join(f"  {q}" for q in [HOME, *links]))
+    if not a.yes:
+        try:
+            answer = input("Remove them? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("Nothing was removed. To skip the question: axiom uninstall --yes")
+            return 1
+    left = []
+    for q in links:
+        try:
+            q.unlink()
+        except PermissionError:
+            left.append(q)
+    shutil.rmtree(HOME)
+    print("Axiom is gone. Icarus Verilog and Yosys are still installed, because other programs may use them.")
+    if left:
+        print("This link needs your password: sudo rm " + " ".join(prove.quote(q) for q in left))
+    return 0
+
+
 # ---------------------------------------------------------------- command line
+
+def count(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number above 0")
+    return int(text)
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="axiom", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -896,6 +979,9 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
     sub.add_parser("demo").set_defaults(fn=cmd_demo)
+    s = sub.add_parser("uninstall")
+    s.add_argument("--yes", action="store_true", help="don't ask first")
+    s.set_defaults(fn=cmd_uninstall)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("module", nargs="?", help="the module to work on")
     common.add_argument("--root", default=".", help="project folder (default: here)")
@@ -911,12 +997,12 @@ def main(argv=None) -> int:
     common.add_argument("--reset", help="reset port, if it is not found by name")
     common.add_argument("--sim", choices=["icarus", "verilator"])
     mut = argparse.ArgumentParser(add_help=False)
-    mut.add_argument("--max", type=int, default=60, help="how many faults to try (default 60)")
+    mut.add_argument("--max", type=count, default=60, help="how many faults to try (default 60)")
     mut.add_argument("--all", action="store_true", help="try every possible fault")
     mut.add_argument("--lines", metavar="A-B", help="only plant faults in these lines")
     mut.add_argument("--seed", type=int, default=1)
     mut.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
-    mut.add_argument("--jobs", type=int, default=max(1, min(8, os.cpu_count() or 2)))
+    mut.add_argument("--jobs", type=count, default=max(1, min(8, os.cpu_count() or 2)))
     mut.add_argument("--steps", type=int, default=20, help="cycles to search when the proof engine gives no answer")
     mut.add_argument("--min-score", type=float, help="fail below this score (verify uses 90)")
     mut.add_argument("--no-prove", action="store_true", help="skip the proof step; survivors stay unclear")
@@ -929,13 +1015,36 @@ def main(argv=None) -> int:
     for name, fn, parents in (("freeze", cmd_freeze, [common]), ("check", cmd_check, [common]), ("sim", cmd_sim, [common]),
                               ("mutate", cmd_mutate, [common, mut]), ("verify", cmd_verify, [common, mut])):
         sub.add_parser(name, parents=parents).set_defaults(fn=fn)
+    if not (sys.argv[1:] if argv is None else argv):
+        ap.print_help()
+        return 0
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
     except Stop as e:
         print(e, file=sys.stderr)
         return 2
+    except PermissionError as e:
+        print(f"Axiom can't write here: {e.filename}. It needs to make a .axiom folder in your project.", file=sys.stderr)
+        return 2
+
+
+def stopped(*_):
+    """Ctrl-C, or an agent that ran out of patience: leave no simulators and no temporary files."""
+    print("\nStopped. Your files are as they were.", file=sys.stderr, flush=True)
+    prove.stopping = True
+    for p in list(prove.running):
+        prove.kill(p)
+    shutil.rmtree(tempfile.tempdir, ignore_errors=True)
+    os._exit(130)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    tempfile.tempdir = tempfile.mkdtemp(prefix="axiom-")
+    signal.signal(signal.SIGINT, stopped)
+    signal.signal(signal.SIGTERM, stopped)
+    try:
+        code = main()
+    finally:
+        shutil.rmtree(tempfile.tempdir, ignore_errors=True)
+    sys.exit(code)

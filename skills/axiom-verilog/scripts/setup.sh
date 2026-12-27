@@ -4,8 +4,12 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/meetbhadra701-cloud/Axiom/v2/install.sh | sh
 #
-# To remove it: rm -r ~/.local/share/axiom, then delete the `axiom` command it names below.
+# It writes to ~/.local/share/axiom and adds one link, named at the end. It asks for your
+# password only to install missing packages, or if no folder on your PATH is yours to write.
+# To remove it: axiom uninstall
 set -eu
+
+main() {  # all of it in one function, so that a download that breaks off runs nothing
 
 HOME_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/axiom"
 SOURCE=https://github.com/meetbhadra701-cloud/Axiom/archive/refs/heads/v2.tar.gz
@@ -38,7 +42,8 @@ if [ -n "$missing" ]; then
     elif have dnf; then
         as_root dnf install -y -q $(for m in $missing; do case $m in python) echo python3;; *) echo "$m";; esac; done) </dev/null
     elif have pacman; then
-        as_root pacman -Sy --needed --noconfirm $missing </dev/null
+        as_root pacman -S --needed --noconfirm $missing </dev/null ||
+            die "pacman couldn't install$(printf ' %s' $missing). Update your system with pacman -Syu, then run this again."
     else
         die "no apt, dnf, pacman or Homebrew here. Install$(printf ' %s' $missing) yourself, then run this again."
     fi
@@ -106,3 +111,8 @@ say ""
 say "Installed $bin/$name. See it work:"
 say ""
 say "  $name demo"
+say ""
+say "To remove it later: $name uninstall"
+}
+
+main "$@"

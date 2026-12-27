@@ -1,15 +1,28 @@
 """Decide what a surviving mutant means, using Yosys, its ABC and Icarus Verilog.
 
-A mutant that no test catches is one of three things:
+A mutant that no test catches is one of these:
   equivalent   Proved to behave like the original at every output, from the first
-               reset on, at any depth. Not a test gap.
+               reset on, for any number of cycles. Not a test gap.
   missed       Random inputs or Yosys found a sequence that tells the two apart,
                and simulation confirmed it. A real test gap.
   unclear      Neither was shown within the limits. Look at it by hand.
+  invalid      The change can't be built: two drivers now fight over one signal.
+
+A difference seen in simulation always wins. Only when 3000 random cycles show
+none are these proofs tried. Each one is sound on its own:
+  1. Same registers, same power-up values, same next-state and output logic.
+  2. Every matching signal is equal for 2 cycles after a reset, from any power-up
+     state, and 2 equal cycles always lead to a 3rd.
+  3. ABC's pdr on both designs, with every register that has no initial value
+     free to power up at anything, separately in each design.
+  4. The same with those registers at 0. The result then carries "assumes".
+Proofs 2 to 4 need one clock and one edge. Without that only proof 1 is used.
 """
 from __future__ import annotations
 
 import functools
+import json
+import os
 import random
 import re
 import shutil
@@ -30,6 +43,7 @@ opt_clean
 rename -top {name}
 design -stash {name}
 """
+EQUIV = "equiv_make gold gate equiv\nhierarchy -top equiv\nopt_clean\n"
 COPY = "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
 
 
@@ -42,14 +56,46 @@ proc
 flatten
 opt_clean
 dffunmap
-setundef -undriven -zero -init
+setundef -undriven -zero
 techmap
 opt -nodffe -nosdff
 dffunmap
 aigmap
 opt_clean
-write_aiger -zinit m.aig
+write_aiger -zinit free.aig
+setundef -undriven -zero -init
+write_aiger -zinit zero.aig
 """
+
+
+running: set[subprocess.Popen] = set()
+stopping = False
+
+
+def call(cmd, timeout: float, **kw) -> subprocess.CompletedProcess | None:
+    """Run a program and return its output, or None if it ran out of time."""
+    if stopping:
+        raise SystemExit
+    p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         errors="replace", start_new_session=True, **kw)
+    running.add(p)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        kill(p)
+        p.communicate()
+        return None
+    finally:
+        running.discard(p)
+
+
+def kill(p: subprocess.Popen):
+    """Stop a program and everything it started."""
+    try:
+        os.killpg(p.pid, 9)
+    except ProcessLookupError:
+        pass
 
 
 def quote(p) -> str:
@@ -66,8 +112,8 @@ def _load(files, top, params, includes, name):
 @functools.cache
 def _is_old() -> bool:
     """Yosys 0.9, the version in Ubuntu 22.04, has other names for two commands."""
-    r = subprocess.run(["yosys", "-Q", "-T", "-p", "help dffunmap"], capture_output=True, text=True, errors="replace")
-    return "No such command" in r.stdout + r.stderr
+    r = call(["yosys", "-Q", "-T", "-p", "help dffunmap"], 60)
+    return r is not None and "No such command" in r.stdout + r.stderr
 
 
 def _yosys(script: str, cwd: Path, timeout: float) -> tuple[int, str]:
@@ -75,26 +121,27 @@ def _yosys(script: str, cwd: Path, timeout: float) -> tuple[int, str]:
         script = script.replace("dffunmap", "dff2dffe -unmap").replace("opt -nodffe -nosdff", "opt")
     path = cwd / "run.ys"
     path.write_text(script)
-    try:
-        r = subprocess.run(["yosys", "-Q", "-T", str(path)], cwd=cwd, timeout=timeout,
-                           capture_output=True, text=True, errors="replace")
-    except subprocess.TimeoutExpired:
-        return -1, "timeout"
-    return r.returncode, r.stdout + r.stderr
+    r = call(["yosys", "-Q", "-T", path], timeout, cwd=cwd)
+    return (r.returncode, r.stdout + r.stderr) if r else (-1, "timeout")
 
 
 def classify(gold: list[Path], gate: list[Path], *, top: str, params: dict, includes: list[Path],
              ports: list[dict], reset: str | None, reset_low: bool, clock: str | None,
-             steps: int = 20, budget: float = 36) -> dict:
+             data: list[tuple[str, Path]] = (), steps: int = 20, budget: float = 45) -> dict:
     end = time.time() + budget
     with tempfile.TemporaryDirectory(prefix="axiom-prove-") as tmp:
         cwd = Path(tmp)
+        link(data, cwd)
         load = _load(gold, top, params, includes, "gold") + _load(gate, top, params, includes, "gate") + COPY
-        rc, log = _yosys(load + "equiv_make gold gate equiv\nhierarchy -top equiv\nopt_clean\n"
-                         "equiv_simple\nequiv_induct\nequiv_status -assert\n", cwd, budget / 4)
-        if rc == 0:
-            return {"verdict": "equivalent"}
-
+        rc, log = _yosys(load + "write_json both.json\ntee -o gold.chk check gold\ntee -o gate.chk check gate\n", cwd, budget / 3)
+        if rc:
+            error = re.search(r"ERROR: (.{1,120})", log)
+            facts = {"same_init": False, "one_clock": False, "why": f"Yosys stopped: {error[1].strip()}" if error else "Yosys ran out of time"}
+        else:
+            fight = [(cwd / f"{n}.chk").read_text().count("multiple conflicting drivers") for n in ("gold", "gate")]
+            if fight[1] > fight[0]:
+                return {"verdict": "invalid", "why": "two drivers fight over one signal"}
+            facts = _facts(json.loads((cwd / "both.json").read_text())["modules"], clock)
         inputs = [p for p in ports if p["dir"] == "input" and p["name"] != clock]
         idle = {p["name"]: int(p["name"] == reset and reset_low) for p in inputs}
         replay = Replay(gold, gate, top, params, includes, ports, clock, cwd)
@@ -107,26 +154,47 @@ def classify(gold: list[Path], gate: list[Path], *, top: str, params: dict, incl
         if replay.difference(rows):
             return missed(rows)
 
-        depth = _pdr(load, ports, clock, reset, reset_low, cwd, budget / 3)
-        if depth == 0:
-            return {"verdict": "equivalent"}
+        if facts["same_init"]:
+            rc, _ = _yosys(load + EQUIV + "equiv_simple\nequiv_status -assert\n", cwd, budget / 4)
+            if rc == 0:
+                return {"verdict": "equivalent"}
+
+        depth = None
+        if facts["one_clock"] and reset:
+            rc, _ = _yosys(load + EQUIV + "equiv_simple\nequiv_induct -seq 2\nequiv_status -assert\n", cwd, budget / 5)
+            if rc == 0:
+                rc, _ = _yosys(load + EQUIV + "equiv_miter -assert axiom_base\nhierarchy -top axiom_base\n"
+                               "sat -tempinduct -tempinduct-baseonly -seq 1 -maxsteps 3 -prove-asserts -verify "
+                               f"-set-at 1 {reset} {0 if reset_low else 1} axiom_base\n", cwd, budget / 4)
+            if rc == 0:
+                return {"verdict": "equivalent"}
+        if facts["one_clock"]:
+            depth, assumes = _pdr(load, ports, clock, reset, reset_low, cwd, budget / 3)
+            if depth == 0:
+                return {"verdict": "equivalent"} | ({"assumes": "registers power up at 0"} if assumes else {})
+        # counters and time-outs: hold inputs still for a long time
+        rows = _random_rows(inputs, reset, reset_low, patient=True)
+        if replay.difference(rows):
+            return missed(rows)
+        tried = "no difference found in 23,000 random cycles" if replay.ok else "Axiom could not simulate the two side by side"
         if depth:
             steps = depth + 2
         sat = f"sat -tempinduct -tempinduct-baseonly -seq 1 -maxsteps {steps} -prove trigger 0 -set-init-zero -show-ports"
         if reset:
             sat += f" -set-at 1 in_{reset} {0 if reset_low else 1}"
         rc, log = _yosys(load + "miter -equiv -make_outputs -flatten gold gate miter\n"
-                         f"hierarchy -top miter\n{sat} miter\n", cwd, max(5, end - time.time()))
+                         f"hierarchy -top miter\n{sat} miter\n", cwd, max(12, end - time.time()))
         table = _parse(log)
         if not table:
             error = re.search(r"ERROR: (.{1,120})", log)
-            why = (f"no difference found in {len(rows)} random cycles, and no proof in time" if rc in (0, -1)
+            why = (f"{tried}, and {facts['why']}" if "why" in facts
+                   else f"{tried}, and no proof in time" if rc in (0, -1)
                    else f"Yosys stopped: {error[1].strip()}" if error else "the solver gave no answer")
             return {"verdict": "unclear", "why": why}
         rows = [{p["name"]: int(row.get("in_" + p["name"], "0").replace("x", "0"), 2) for p in inputs}
                 for row in table]
         if not replay.difference(rows):
-            return {"verdict": "unclear", "why": "the difference depends on the power-up state"}
+            return {"verdict": "unclear", "why": "Yosys found a difference that simulation doesn't show. It can depend on the power-up state, or on code under `ifdef SYNTHESIS"}
         return missed(rows)
 
 
@@ -137,12 +205,18 @@ def differs(gold, gate, *, top, params, includes, ports, reset, reset_low, clock
     return replay.difference(_random_rows(inputs, reset, reset_low)) is not None
 
 
-def _random_rows(inputs: list[dict], reset, reset_low, count: int = 3000) -> list[dict]:
-    """Reset, then inputs that change at random moments, with a new reset now and then."""
+def _random_rows(inputs: list[dict], reset, reset_low, patient: bool = False) -> list[dict]:
+    """Reset, then inputs that change at random moments, with a new reset now and then.
+    A patient run holds inputs for thousands of cycles, so that long counters get to their end."""
+    count, waits, again = (20000, (1, 40, 700, 3000, 9000), 0.0001) if patient else (3000, (1, 1, 1, 2, 4, 16, 50), 0.004)
     rng = random.Random(1)
     on = 0 if reset_low else 1
     now = {p["name"]: 0 for p in inputs}
     left = dict.fromkeys(now, 0)
+    if patient:  # first, every one-bit input stays on
+        for p in inputs:
+            if p["width"] == 1:
+                now[p["name"]], left[p["name"]] = 1, 7000
     rows = []
     for n in range(count):
         for p in inputs:
@@ -150,19 +224,48 @@ def _random_rows(inputs: list[dict], reset, reset_low, count: int = 3000) -> lis
             if left[name] == 0:
                 now[name] = rng.choice((0, top, 1 << rng.randrange(p["width"]), rng.getrandbits(p["width"]),
                                         rng.getrandbits(p["width"])))
-                left[name] = rng.choice((1, 1, 1, 2, 4, 16, 50))
+                left[name] = rng.choice(waits)
             left[name] -= 1
         if reset:
-            now[reset] = on if n < 2 or rng.random() < 0.004 else 1 - on
+            now[reset] = on if n < 2 or patient and n == 7000 or rng.random() < again else 1 - on
         rows.append(dict(now))
     return rows
 
 
-def _pdr(load, ports, clock, reset, reset_low, cwd, timeout) -> int | None:
-    """0: proved the same. N: the outputs can first differ at cycle N. None: no answer."""
+def link(data, folder: Path):
+    """Memory files, where $readmemh looks for them."""
+    for name, source in data:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        if not (folder / name).exists():
+            (folder / name).symlink_to(source)
+
+
+def _facts(mods: dict, clock: str | None) -> dict:
+    """What a proof may take for granted about this pair of designs."""
+    init, clocks = {}, set()
+    for name in ("gold", "gate"):
+        m = mods[name]
+        init[name] = {n: v["attributes"]["init"] for n, v in m["netnames"].items() if "init" in v.get("attributes", {})}
+        port = m["ports"].get(clock, {}).get("bits") if clock else None
+        for c in m["cells"].values():
+            kind = c["type"]
+            if "latch" in kind or kind in ("$sr", "$ff", "$anyinit"):
+                clocks.add("latch")
+            elif "CLK" in c["connections"] and "dff" in kind or kind.startswith("$mem"):
+                bits = c["connections"].get("CLK") or c["connections"].get("WR_CLK")
+                clocks.add((bits == port, str(c["parameters"].get("CLK_POLARITY"))[-1]))
+    facts = {"same_init": init["gold"] == init["gate"], "one_clock": len(clocks) == 1 and next(iter(clocks))[0] is True}
+    if clocks and not facts["one_clock"]:
+        facts["why"] = "it has a latch or more than one clock, so the full proof doesn't apply"
+    return facts
+
+
+def _pdr(load, ports, clock, reset, reset_low, cwd, timeout) -> tuple[int | None, bool]:
+    """0: proved the same. N: the outputs can first differ at cycle N. None: no answer.
+    The second value says whether registers had to start at 0."""
     abc = shutil.which("yosys-abc") or shutil.which("abc")
-    if not (abc and clock):
-        return None
+    if not abc:
+        return None, False
     ins = [p for p in ports if p["dir"] == "input"]
     decl = ", ".join(f"input [{p['width'] - 1}:0] {p['name']}" for p in ins)
     conn = ", ".join(f".in_{p['name']}({p['name']})" for p in ins)
@@ -173,16 +276,16 @@ def _pdr(load, ports, clock, reset, reset_low, cwd, timeout) -> int | None:
         f"  axiom_miter u({conn}, .trigger(axiom_t));\n  assign axiom_bad = axiom_seen & axiom_t;\nendmodule\n")
     rc, _ = _yosys(load + FORMAL, cwd, timeout)
     if rc:
-        return None
-    try:
-        out = subprocess.run([abc, "-c", f"read_aiger m.aig; pdr -T {int(timeout)}"], cwd=cwd, text=True,
-                             capture_output=True, errors="replace", timeout=timeout + 10).stdout
-    except subprocess.TimeoutExpired:
-        return None
-    if "Property proved" in out:
-        return 0
-    m = re.search(r"asserted in frame (\d+)", out)
-    return int(m[1]) + 1 if m else None
+        return None, False
+    m = None
+    for free in (True, False):
+        r = call([abc, "-c", f"read_aiger {'free' if free else 'zero'}.aig; pdr -T {max(2, int(timeout / 2))}"], timeout, cwd=cwd)
+        if r is None:
+            return None, False
+        if "Property proved" in r.stdout:
+            return 0, not free
+        m = re.search(r"asserted in frame (\d+)", r.stdout)
+    return (int(m[1]) + 1 if m else None), False
 
 
 def _parse(log: str) -> list[dict]:
@@ -203,8 +306,8 @@ class Replay:
         self.cwd = cwd
         self.ok = True
         bits = max(1, sum(p["width"] for p in self.ins))
-        decl = [f"  {'wire' if p['dir'] == 'output' else 'reg'} [{p['width'] - 1}:0] {p['name']}"
-                f"{'' if p['dir'] == 'output' else ' = 0'};" for p in ports]
+        decl = [f"  {'reg' if p['dir'] == 'input' else 'wire'} [{p['width'] - 1}:0] {p['name']}"
+                f"{' = 0' if p['dir'] == 'input' else ''};" for p in ports]
         conn = ", ".join(f".{p['name']}({p['name']})" for p in ports)
         over = "#(" + ", ".join(f".{k}({v})" for k, v in params.items()) + ")" if params else ""
         drive = f"{{{', '.join(p['name'] for p in self.ins)}}} = axiom_rows[axiom_i];" if self.ins else ""
@@ -212,7 +315,7 @@ class Replay:
         shown = ", ".join(p["name"] for p in self.outs)
         (cwd / "replay.v").write_text(
             "`timescale 1ns/1ps\nmodule axiom_replay;\n" + "\n".join(decl) +
-            f"\n  reg [{bits - 1}:0] axiom_rows [0:4095];\n  integer axiom_i, axiom_n;\n"
+            f"\n  reg [{bits - 1}:0] axiom_rows [0:20479];\n  integer axiom_i, axiom_n;\n"
             f"  {top} {over} axiom_u ({conn});\n  initial begin\n"
             '    $readmemb("rows.txt", axiom_rows);\n    if (!$value$plusargs("n=%d", axiom_n)) axiom_n = 0;\n'
             f"    for (axiom_i = 0; axiom_i < axiom_n; axiom_i = axiom_i + 1) begin\n      {drive}\n"
@@ -221,22 +324,21 @@ class Replay:
         for label, files in (("a", gold), ("b", gate)):
             cmd = ["iverilog", "-g2012", "-s", "axiom_replay", "-o", str(cwd / f"{label}.vvp")]
             cmd += [f"-I{i}" for i in includes] + [str(f) for f in files] + [str(cwd / "replay.v")]
-            self.ok &= subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0
+            built = call(cmd, 60)
+            self.ok &= built is not None and built.returncode == 0
 
     def difference(self, rows: list[dict]) -> dict | None:
         """The first cycle where the original has a known value and the mutant differs."""
-        if not self.ok or len(rows) > 4096:
+        if not self.ok or len(rows) > 20480:
             return None
         text = "\n".join("".join(format(r[p["name"]], f"0{p['width']}b") for p in self.ins) or "0" for r in rows)
         (self.cwd / "rows.txt").write_text(text + "\n")
         seen = []
         for label in "ab":
-            try:
-                out = subprocess.run(["vvp", str(self.cwd / f"{label}.vvp"), f"+n={len(rows)}"], cwd=self.cwd,
-                                     capture_output=True, text=True, timeout=30).stdout
-            except subprocess.TimeoutExpired:
+            r = call(["vvp", self.cwd / f"{label}.vvp", f"+n={len(rows)}"], 30, cwd=self.cwd)
+            if r is None:
                 return None
-            seen.append([m.split() for m in re.findall(r"^@ (.*)$", out, re.M)])
+            seen.append([m.split() for m in re.findall(r"^@ (.*)$", r.stdout, re.M)])
         for n, (a, b) in enumerate(zip(*seen), 1):
             for p, x, y in zip(self.outs, a, b):
                 if x != y and not set(x) & set("xz"):

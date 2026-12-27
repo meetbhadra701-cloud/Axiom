@@ -1,9 +1,9 @@
 # Results on the 25 example modules
 
-Measured on December 26, 2026 with Icarus Verilog 12.0, Yosys 0.33, Verilator 5.020, cocotb
+Measured on December 27, 2026 with Icarus Verilog 12.0, Yosys 0.33, Verilator 5.020, cocotb
 2.1.0 and Python 3.13 on Ubuntu 24.04. Every possible one-line fault was tried, not a sample.
 
-| Module | What it is | Faults planted | Proved harmless | Did not compile | Real faults | Caught by the June tests | Caught now |
+| Module | What it is | Faults planted | Proved harmless | Could not be built | Real faults | Caught by the June tests | Caught now |
 |---|---|---|---|---|---|---|---|
 | [barrel_shift](../rtl/barrel_shift.v) | Arithmetic barrel shifter | 8 | 0 | 0 | 8 | 8 | 8 |
 | [counter](../rtl/counter.v) | 8-bit counter | 7 | 0 | 0 | 7 | 7 | 7 |
@@ -13,7 +13,7 @@ Measured on December 26, 2026 with Icarus Verilog 12.0, Yosys 0.33, Verilator 5.
 | [edge_det](../rtl/edge_det.v) | Edge detector | 27 | 0 | 0 | 27 | 27 | 27 |
 | [fifo](../rtl/fifo.v) | Synchronous FIFO | 62 | 0 | 0 | 62 | 62 | 62 |
 | [fir](../rtl/fir.v) | 4-tap FIR filter | 14 | 1 | 0 | 13 | 13 | 13 |
-| [gray_codec](../rtl/gray_codec.v) | Gray code converter | 16 | 0 | 1 | 15 | 15 | 15 |
+| [gray_codec](../rtl/gray_codec.v) | Gray code converter | 14 | 0 | 0 | 14 | 14 | 14 |
 | [iir_biquad](../rtl/iir_biquad.v) | IIR biquad filter | 35 | 1 | 0 | 34 | 34 | 34 |
 | [lfsr](../rtl/lfsr.v) | 16-bit LFSR | 10 | 0 | 0 | 10 | 10 | 10 |
 | [mac](../rtl/mac.v) | Signed multiply-accumulate | 13 | 0 | 0 | 13 | **12** | 13 |
@@ -30,10 +30,13 @@ Measured on December 26, 2026 with Icarus Verilog 12.0, Yosys 0.33, Verilator 5.
 | [sine_lut](../rtl/sine_lut.v) | Sine table | 141 | 4 | 0 | 137 | 137 | 137 |
 | [strobe_gen](../rtl/strobe_gen.v) | Strobe generator | 19 | 0 | 0 | 19 | 19 | 19 |
 | [uart_tx](../rtl/uart_tx.v) | UART transmitter | 84 | 15 | 0 | 69 | **63** | 69 |
-| **Total** | | **661** | **24** | **1** | **636** | **629** | **636** |
+| **Total** | | **659** | **24** | **0** | **635** | **628** | **635** |
 
 "June tests" are the ones in tag `v1.0` (June 18, 2026), which also holds the commits named
 below. `uart_tx` runs with 4 clocks per bit, as its spec suggests for simulation.
+
+Axiom 2.0.0 counted 636 real faults and 629 caught. One of them, in `gray_codec`, changed which bit
+a wire drives. A build check finds that kind before any test does, so 2.0.1 doesn't plant it.
 
 The tests also look at every output of all 25 modules: with any output held at 0, or at 1, where
 the design would do otherwise, at least one test fails.
