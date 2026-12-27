@@ -148,6 +148,8 @@ def classify(gold: list[Path], gate: list[Path], *, top: str, params: dict, incl
         replay = Replay(gold, gate, top, params, includes, ports, clock, cwd)
 
         def missed(rows):
+            # a wrong 0 or 1 shows in any test. An x shows only until something sets the register
+            replay.known = replay.difference(rows, known=True) is not None
             rows = _simplify(replay, rows, idle)
             return {"verdict": "missed", "inputs": rows} | replay.difference(rows)
 
@@ -307,6 +309,7 @@ class Replay:
         self.outs = [p for p in ports if p["dir"] == "output"]
         self.cwd = cwd
         self.ok = True
+        self.known = False
         bits = max(1, sum(p["width"] for p in self.ins))
         decl = [f"  {'reg' if p['dir'] == 'input' else 'wire'} [{p['width'] - 1}:0] {p['name']}"
                 f"{' = 0' if p['dir'] == 'input' else ''};" for p in ports]
@@ -329,8 +332,10 @@ class Replay:
             built = call(cmd, 60)
             self.ok &= built is not None and built.returncode == 0
 
-    def difference(self, rows: list[dict]) -> dict | None:
-        """The first cycle where the original has a known value and the mutant differs."""
+    def difference(self, rows: list[dict], known: bool = False) -> dict | None:
+        """The first cycle where the original has a known value and the mutant differs.
+        With known, the mutant's value must be known too."""
+        known = known or self.known
         if not self.ok or len(rows) > 20480:
             return None
         text = "\n".join("".join(format(r[p["name"]], f"0{p['width']}b") for p in self.ins) or "0" for r in rows)
@@ -343,7 +348,7 @@ class Replay:
             seen.append([m.split() for m in re.findall(r"^@ (.*)$", r.stdout, re.M)])
         for n, (a, b) in enumerate(zip(*seen), 1):
             for p, x, y in zip(self.outs, a, b):
-                if x != y and not set(x) & set("xz"):
+                if x != y and not set(x) & set("xz") and not (known and "x" in y):
                     return {"step": n, "output": p["name"], "width": p["width"], "original": x, "mutant": y}
         return None
 

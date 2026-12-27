@@ -25,6 +25,7 @@ import argparse
 import ast
 import concurrent.futures as cf
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -82,8 +83,9 @@ class Project:
         if not self.root.is_dir():
             raise Stop(f"There is no folder {self.root}.")
         if a.module and re.search(r"\.s?v$", a.module):  # a file: `axiom mutate rtl/fifo.v`
-            a.rtl = a.rtl or (a.module if (self.root / a.module).is_file() else None)
-            a.module = Path(a.module).stem
+            path, a.module = a.module, Path(a.module).stem
+            if (self.root / path).is_file() and len(index([self.root]).get(a.module, [])) != 1:
+                a.rtl = a.rtl or path
         if a.module and not re.fullmatch(r"[A-Za-z_][\w$]*", a.module):
             raise Stop(f"{a.module!r} can't be a module name. Give the name that follows `module` in the file.")
         tt = self._tiny_tapeout()
@@ -172,8 +174,9 @@ class Project:
         if len({f.read_bytes() for f in best}) == 1:
             best = best[:1]
         if not best:
+            near_miss = difflib.get_close_matches(name, self.modules, 1)
             raise Stop(f"No Verilog file in {self.root} defines a module called {name}.\n"
-                       "Run this in your project folder, or point to the file with --rtl PATH.")
+                       + (f"Did you mean {near_miss[0]}?\n" if near_miss else "") + "Run this in your project folder, or point to the file with --rtl PATH.")
         if len(best) > 1:
             raise Stop(f"{name} is defined in more than one file: {', '.join(self.rel(f) for f in best)}.\n"
                        "Choose one with --rtl PATH.")
@@ -206,7 +209,7 @@ class Project:
                            "Choose one with --tb PATH.")
         if "tb" not in self.cfg and not self._abs(f"tb/test_{self.mod}.py").is_file():
             raise Stop(f"No cocotb tests found: there is no test_{self.mod}.py anywhere in {self.root}.\n"
-                       "If the file has another name, point to it with --tb PATH.\n"
+                       "Run this in your project's top folder. If the file has another name, add --tb PATH.\n"
                        "If your testbench is in Verilog, Axiom can't grade it: it runs cocotb tests, which are in Python.\n"
                        "No tests yet? An AI agent with the Axiom skill can write them from a spec.")
         return self._find("tb", [f"tb/test_{self.mod}.py"], "cocotb test file")
@@ -735,7 +738,7 @@ def do_mutate(p: Project, py: str, base: dict, a) -> dict:
     real = count["caught"] + count["missed"] + count["unclear"]
     res = {"possible": len(everything), "tried": len(chosen), "seed": None if len(chosen) == len(everything) else a.seed,
            "count": count, "real": real, "score": round(100 * count["caught"] / real, 1) if real else None,
-           "seconds": round(time.time() - t0, 1), "rows": rows}
+           "seconds": round(time.time() - t0, 1), "clocked": bool(info["clock"]), "rows": rows}
     res["outputs"] = [] if a.lines else check_outputs(p, py, info, limit, a.jobs)
     p.dir.mkdir(parents=True, exist_ok=True)
     (p.dir / "mutation.json").write_text(json.dumps(res, indent=2) + "\n")
@@ -746,13 +749,10 @@ def do_mutate(p: Project, py: str, base: dict, a) -> dict:
 def write_gaps(p: Project, rows: list[dict], info: dict):
     """For the Verifier: inputs that matter, with nothing about the code."""
     path = p.dir / "GAPS.md"
-    gaps, seen = [], set()
+    gaps = {}
     for r in rows:
-        if r["verdict"] == "missed":
-            key = json.dumps([r["inputs"], r["output"]])
-            if key not in seen:
-                seen.add(key)
-                gaps.append(r)
+        if r["verdict"] == "missed":  # one gap can hide several faults
+            gaps.setdefault(json.dumps([r["inputs"], r["output"]]), []).append(r)
     if not gaps:
         path.unlink(missing_ok=True)
         return
@@ -766,10 +766,11 @@ def write_gaps(p: Project, rows: list[dict], info: dict):
            '    await Timer(1, unit="ns")     # let the outputs settle, then check them',
            "    await RisingEdge(dut.clk)",
            "```\n",
-           "Take the right value from the spec. If it does not settle one, ask (in QUESTIONS.md, if you were handed a folder).\n"]
-    for n, r in enumerate(gaps, 1):
+           "Take the right value from the spec. If it does not settle one, ask.\n"]
+    for n, same in enumerate(gaps.values(), 1):
+        r = same[0]
         names = list(r["inputs"][0])
-        out += [f"## Gap {n} ({r['id']}): watch `{r['output']}` at cycle {r['step']}\n",
+        out += [f"## Gap {n} ({', '.join(q['id'] for q in same)}): watch `{r['output']}` at cycle {r['step']}\n",
                 "| cycle | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]
         rows_in, c = r["inputs"], 0
         while c < len(rows_in):
@@ -792,6 +793,9 @@ def show_mutation(p: Project, res: dict) -> str:
              + (f", missed {c['missed']}" if c["missed"] else "") + (f", {c['unclear']} unclear" if c["unclear"] else "")]
     if res["tried"] < res["possible"]:
         lines.append(f"  a sample of {res['tried']} out of {res['possible']}, seed {res['seed']}; use --all for every one")
+    hung = sum(r.get("by") == "timeout" for r in res["rows"])
+    if hung:
+        lines.append(f"  {hung} of the caught ones made a test wait forever")
     if c["equivalent"]:
         lines.append(f"  {c['equivalent']} more changed nothing you could see from outside (proved), so they don't count")
         assumed = sum("assumes" in r for r in res["rows"])
@@ -803,9 +807,11 @@ def show_mutation(p: Project, res: dict) -> str:
         if r["verdict"] in ("missed", "unclear"):
             lines.append(f"  {r['verdict'].upper():8}{r['id']} line {r['line']}: {r['what']}: `{r['after']}`")
             if r["verdict"] == "missed":
-                lines += [f"          {steps(r['inputs'])}",
+                lines += [f"          {steps(r['inputs'], res['clocked'])}",
                           f"          Then {r['output']} should be {short(r['original'])}, as in your design. "
                           f"With the fault it's {short(r['mutant'])}."]
+                if "x" in r["mutant"]:
+                    lines.append("          x: nothing has set it yet. Check it in the first test of the file, because later tests start with it set.")
             else:
                 lines.append(f"          {r['why']}")
     for o in res["outputs"]:
@@ -815,7 +821,7 @@ def show_mutation(p: Project, res: dict) -> str:
     return "\n".join(lines)
 
 
-def steps(rows: list[dict]) -> str:
+def steps(rows: list[dict], clocked: bool = True) -> str:
     """The inputs as one line, naming only what changes."""
     parts, last = [], {}
     for n, row in enumerate(rows, 1):
@@ -826,7 +832,7 @@ def steps(rows: list[dict]) -> str:
     text = ", ".join(parts)
     if len(parts) > 8:
         text = ", ".join(parts[:3]) + f", ... and {len(parts) - 3} more changes"
-    return text + f". Look at cycle {len(rows)}."
+    return text + f". Look at cycle {len(rows)}" + (", before its clock edge." if clocked else ".")
 
 
 def cmd_mutate(a):
@@ -1018,6 +1024,10 @@ def main(argv=None) -> int:
     if not (sys.argv[1:] if argv is None else argv):
         ap.print_help()
         return 0
+    first = (sys.argv[1:] if argv is None else argv)[0]
+    if first not in sub.choices and re.fullmatch(r"[A-Za-z_][\w./$]*", first):
+        print(f"{first} is not a command. To test that module: axiom mutate {first}\nFor the list of commands: axiom --help", file=sys.stderr)
+        return 2
     a = ap.parse_args(argv)
     try:
         return a.fn(a)

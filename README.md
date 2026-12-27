@@ -12,7 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/meetbhadra701-cloud/Axiom/v2/instal
 axiom demo
 ```
 
-The first line installs what's missing: Icarus Verilog, Yosys, cocotb and the `axiom` command.
+The first line installs what's missing: Icarus Verilog, Yosys and the `axiom` command. cocotb goes
+into Axiom's own folder, so your Python isn't touched.
 It may ask for your password. [Read the script first](install.sh) if you like.
 No curl? Start the line with `wget -qO-` in place of `curl -fsSL`.
 To remove Axiom again: `axiom uninstall`.
@@ -23,10 +24,10 @@ To remove Axiom again: `axiom uninstall`.
 uart_tx: the tests caught 8 of 10 planted faults (80.0%), missed 2
   3 more changed nothing you could see from outside (proved), so they don't count
   MISSED  M029 line 49: constant changed: `tx <= 1'b0;`
-          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3.
+          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3, before its clock edge.
           Then tx should be 1, as in your design. With the fault it's 0.
   MISSED  M031 line 50: constant changed: `busy <= 1'b1;`
-          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3.
+          cycle 1: rst=1 en=0 data=0, cycle 2: rst=0. Look at cycle 3, before its clock edge.
           Then busy should be 0, as in your design. With the fault it's 1.
 ```
 
@@ -55,7 +56,10 @@ For each miss you get the line, the change, and a short run of inputs that shows
 inputs to your tests, check the output against your spec, and run it again. Axiom also names any
 output that your tests never look at.
 
-`axiom verify fifo` does the same and saves a report in `reports/`. Everything else it writes is
+It tries up to 60 faults, picked the same way each time. Add `--all` to try every one.
+
+`axiom verify fifo` does the same, saves a report in `reports/` and passes at 90% caught with every
+output checked. `--min-score 100` makes it stricter. Everything else it writes is
 in `.axiom/`, which git ignores.
 
 You need cocotb tests that pass. If you have none, an AI agent can write them with the skill below.
@@ -95,8 +99,7 @@ Both test files have since been fixed, and now all 635 are caught. `make verify 
 in a clone of this repository repeats a row. [Every number, and how it was made](docs/results.md).
 
 Don't take Axiom's word for its verdicts either. `make cross-check` runs it on 29 small designs
-that are easy to get wrong, and checks each verdict in a plain simulation that shares no code
-with the part that judges.
+that are easy to get wrong, and checks each verdict with a separate, plain simulation.
 
 ## What it can't tell you
 

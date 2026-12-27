@@ -209,6 +209,13 @@ class EndToEnd(unittest.TestCase):
                              "always @(posedge clk)\nif (rst) begin\nq <= 1'b0;\ncfg <= 1'b0;\nend else q <= d;\nendmodule\n")
         self.assertEqual({r["verdict"] for r in got.values()}, {"missed"}, got)
 
+    def test_prefers_a_wrong_value_over_an_unknown_one(self):
+        """A reset that does nothing: x at power-up is easy to wave away, a reset in the middle isn't."""
+        got = self.survivors("module c(input clk, input rst, input d, output reg q);\n"
+                             "always @(posedge clk) if (rst) q <= 1'b0; else q <= d;\nendmodule\n")
+        miss = got["always @(posedge clk) if (rst) q <= q; else q <= d;"]
+        self.assertEqual((miss["original"], miss["mutant"]), ("0", "1"))
+
     def test_wire_index_on_the_left_is_left_alone(self):
         src = "module c(input a, output [1:0] y);\nassign y[0] = a;\nassign y[1] = ~a;\nendmodule\n"
         self.assertEqual({m.kind for m in mutants.generate(src)}, {"inversion"})
@@ -266,7 +273,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_messages_say_what_to_do(self):
         self.write(COUNTER, GOOD)
-        for args, want in ((["mutate", "d"], "--rtl PATH"), (["mutate", "c", "--jobs", "0"], "whole number"),
+        for args, want in ((["mutate", "d"], "--rtl PATH"), (["mutate", "cc"], "Did you mean c?"), (["c"], "axiom mutate c"), (["mutate", "c", "--jobs", "0"], "whole number"),
                            (["mutate", "c", "--clock", "ck"], "clk, rst, en"), (["mutate", "c", "--root", "nope"], "no folder")):
             r = cli(*args, cwd=self.dir)
             self.assertEqual(r.returncode, 2)
