@@ -940,7 +940,7 @@ def cmd_uninstall(a):
     """Undo install.sh, except for the tools that other programs may use."""
     if HERE != HOME / "skill" / "scripts":
         raise Stop(f"This copy wasn't installed with install.sh. To remove it, delete {HERE.parent}.")
-    places = {Path(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d} | {Path.home() / ".local" / "bin"}
+    places = {Path(d).resolve() for d in [*filter(None, os.environ.get("PATH", "").split(os.pathsep)), Path.home() / ".local" / "bin"]}
     links = sorted(q for d in places for q in (d / "axiom", d / "axiom-verilog")
                    if q.is_symlink() and os.readlink(q) == str(HOME / "axiom"))
     print("This removes:\n" + "\n".join(f"  {q}" for q in [HOME, *links]))

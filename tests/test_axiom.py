@@ -203,6 +203,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((always["verdict"], "assumes" in always), ("equivalent", False))
         self.assertEqual((gated["verdict"], "assumes" in gated), ("equivalent", True))
 
+    def test_a_lost_reset_is_not_harmless(self):
+        """A register that is only ever reset: without that, it keeps whatever it powered up with."""
+        got = self.survivors("module c(input clk, input rst, input d, output reg q, output reg cfg);\n"
+                             "always @(posedge clk)\nif (rst) begin\nq <= 1'b0;\ncfg <= 1'b0;\nend else q <= d;\nendmodule\n")
+        self.assertEqual({r["verdict"] for r in got.values()}, {"missed"}, got)
+
     def test_wire_index_on_the_left_is_left_alone(self):
         src = "module c(input a, output [1:0] y);\nassign y[0] = a;\nassign y[1] = ~a;\nendmodule\n"
         self.assertEqual({m.kind for m in mutants.generate(src)}, {"inversion"})
@@ -274,7 +280,8 @@ class EndToEnd(unittest.TestCase):
         (home / "share" / "axiom" / "axiom").write_text("#!/bin/sh\n")
         (home / "bin").mkdir()
         (home / "bin" / "axiom").symlink_to(home / "share" / "axiom" / "axiom")
-        env = {**os.environ, "XDG_DATA_HOME": str(home / "share"), "PATH": f"{home / 'bin'}:{os.environ['PATH']}"}
+        (home / "sbin").symlink_to(home / "bin")  # as on Fedora
+        env = {**os.environ, "XDG_DATA_HOME": str(home / "share"), "PATH": f"{home / 'sbin'}:{home / 'bin'}:{os.environ['PATH']}"}
         r = subprocess.run([sys.executable, str(home / "share" / "axiom" / "skill" / "scripts" / "axiom.py"), "uninstall", "--yes"],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)

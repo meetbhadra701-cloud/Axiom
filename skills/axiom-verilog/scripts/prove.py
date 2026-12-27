@@ -58,7 +58,8 @@ opt_clean
 dffunmap
 setundef -undriven -zero
 techmap
-opt -nodffe -nosdff
+opt_expr
+opt_clean
 dffunmap
 aigmap
 opt_clean
@@ -111,14 +112,14 @@ def _load(files, top, params, includes, name):
 
 @functools.cache
 def _is_old() -> bool:
-    """Yosys 0.9, the version in Ubuntu 22.04, has other names for two commands."""
+    """Yosys 0.9, the version in Ubuntu 22.04, names one command differently."""
     r = call(["yosys", "-Q", "-T", "-p", "help dffunmap"], 60)
     return r is not None and "No such command" in r.stdout + r.stderr
 
 
 def _yosys(script: str, cwd: Path, timeout: float) -> tuple[int, str]:
     if _is_old():
-        script = script.replace("dffunmap", "dff2dffe -unmap").replace("opt -nodffe -nosdff", "opt")
+        script = script.replace("dffunmap", "dff2dffe -unmap")
     path = cwd / "run.ys"
     path.write_text(script)
     r = call(["yosys", "-Q", "-T", path], timeout, cwd=cwd)
@@ -169,7 +170,7 @@ def classify(gold: list[Path], gate: list[Path], *, top: str, params: dict, incl
             if rc == 0:
                 return {"verdict": "equivalent"}
         if facts["one_clock"]:
-            depth, assumes = _pdr(load, ports, clock, reset, reset_low, cwd, budget / 3)
+            depth, assumes = _pdr(load, ports, clock, reset, reset_low, facts["starts"], cwd, budget / 3)
             if depth == 0:
                 return {"verdict": "equivalent"} | ({"assumes": "registers power up at 0"} if assumes else {})
         # counters and time-outs: hold inputs still for a long time
@@ -254,13 +255,13 @@ def _facts(mods: dict, clock: str | None) -> dict:
             elif "CLK" in c["connections"] and "dff" in kind or kind.startswith("$mem"):
                 bits = c["connections"].get("CLK") or c["connections"].get("WR_CLK")
                 clocks.add((bits == port, str(c["parameters"].get("CLK_POLARITY"))[-1]))
-    facts = {"same_init": init["gold"] == init["gate"], "one_clock": len(clocks) == 1 and next(iter(clocks))[0] is True}
+    facts = {"starts": bool(init["gold"] or init["gate"]), "same_init": init["gold"] == init["gate"], "one_clock": len(clocks) == 1 and next(iter(clocks))[0] is True}
     if clocks and not facts["one_clock"]:
         facts["why"] = "it has a latch or more than one clock, so the full proof doesn't apply"
     return facts
 
 
-def _pdr(load, ports, clock, reset, reset_low, cwd, timeout) -> tuple[int | None, bool]:
+def _pdr(load, ports, clock, reset, reset_low, starts, cwd, timeout) -> tuple[int | None, bool]:
     """0: proved the same. N: the outputs can first differ at cycle N. None: no answer.
     The second value says whether registers had to start at 0."""
     abc = shutil.which("yosys-abc") or shutil.which("abc")
@@ -270,8 +271,9 @@ def _pdr(load, ports, clock, reset, reset_low, cwd, timeout) -> tuple[int | None
     decl = ", ".join(f"input [{p['width'] - 1}:0] {p['name']}" for p in ins)
     conn = ", ".join(f".in_{p['name']}({p['name']})" for p in ins)
     active = f"{'!' if reset_low else ''}{reset}" if reset else "1'b1"
+    seen = int(starts and not reset)  # starting values and no reset: compare from the very first cycle
     (cwd / "wrap.v").write_text(
-        f"module axiom_wrap({decl}, output axiom_bad);\n  reg axiom_seen = 0;\n  wire axiom_t;\n"
+        f"module axiom_wrap({decl}, output axiom_bad);\n  reg axiom_seen = {seen};\n  wire axiom_t;\n"
         f"  always @(posedge {clock}) if ({active}) axiom_seen <= 1;\n"
         f"  axiom_miter u({conn}, .trigger(axiom_t));\n  assign axiom_bad = axiom_seen & axiom_t;\nendmodule\n")
     rc, _ = _yosys(load + FORMAL, cwd, timeout)
