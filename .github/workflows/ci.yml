@@ -59,4 +59,5 @@ jobs:
       - run: axiom doctor
       - run: axiom demo
       - run: sh install.sh  # a second run must change nothing
-      - run: axiom uninstall --yes && ! command -v axiom
+      - run: axiom uninstall --yes
+      - run: if command -v axiom; then exit 1; fi

@@ -47,7 +47,7 @@ def main() -> int:
     try:
         runner.test(
             hdl_toplevel=job["top"], test_module=job["test_module"], build_dir=build,
-            test_dir=build, results_xml=str(results), seed=seed, 
+            test_dir=build, results_xml=str(results), seed=seed,
             extra_env={"PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"},
         )
     except (Exception, SystemExit) as err:

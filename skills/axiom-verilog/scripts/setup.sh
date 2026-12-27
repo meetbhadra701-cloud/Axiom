@@ -31,16 +31,26 @@ have yosys || missing="$missing yosys"
 venv_ok() { have python3 && python3 -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; }
 venv_ok || missing="$missing python"
 
+# packages NAME=PACKAGE...: what a package manager calls the missing tools
+packages() {
+    for m in $missing; do
+        for p in "$@"; do
+            if [ "${p%%=*}" = "$m" ]; then m=${p#*=}; fi
+        done
+        printf '%s ' $m
+    done
+}
+
 if [ -n "$missing" ]; then
     say "Installing:$(printf ' %s' $missing)"
     if have brew; then
-        brew install $(for m in $missing; do case $m in iverilog) echo icarus-verilog;; *) echo "$m";; esac; done) </dev/null
+        brew install $(packages iverilog=icarus-verilog) </dev/null
     elif have apt-get; then
         as_root apt-get update -qq </dev/null
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            $(for m in $missing; do case $m in python) echo python3 python3-venv;; *) echo "$m";; esac; done) </dev/null >/dev/null
+            $(packages "python=python3 python3-venv") </dev/null >/dev/null
     elif have dnf; then
-        as_root dnf install -y -q $(for m in $missing; do case $m in python) echo python3;; *) echo "$m";; esac; done) </dev/null
+        as_root dnf install -y -q $(packages python=python3) </dev/null
     elif have pacman; then
         as_root pacman -S --needed --noconfirm $missing </dev/null ||
             die "pacman couldn't install$(printf ' %s' $missing). Update your system with pacman -Syu, then run this again."
@@ -68,19 +78,32 @@ cp -R "$skill" "$HOME_DIR/skill.new"
 rm -rf "$HOME_DIR/skill"
 mv "$HOME_DIR/skill.new" "$HOME_DIR/skill"
 
-# 3. cocotb, apart from your own Python packages
+# 3. cocotb, apart from your own Python packages. A brand-new Python may not have it yet,
+# so an older one is tried next.
+add_cocotb() {
+    for py in python3 python3.14 python3.13 python3.12 python3.11; do
+        have $py || continue
+        "$py" -m venv --clear "$HOME_DIR/venv" >"$HOME_DIR/pip.log" 2>&1 &&
+            "$HOME_DIR/venv/bin/python" -m pip install -q --disable-pip-version-check \
+                --only-binary :all: 'cocotb>=2.0,<3' >>"$HOME_DIR/pip.log" 2>&1 && return 0
+    done
+    return 1
+}
 if ! "$HOME_DIR/venv/bin/python" -c 'import cocotb' 2>/dev/null; then
     say "Installing: cocotb"
-    python3 -m venv --clear "$HOME_DIR/venv"
-    "$HOME_DIR/venv/bin/python" -m pip install -q --disable-pip-version-check --only-binary :all: 'cocotb>=2.0,<3' ||
-        die "pip couldn't install cocotb. It has no ready-made package for $(uname -s) $(uname -m) with this Python."
+    if ! add_cocotb; then
+        if have dnf; then say "Installing: python3.13"; as_root dnf install -y -q python3.13 </dev/null || true
+        elif have brew; then say "Installing: python@3.13"; brew install -q python@3.13 </dev/null || true
+        fi
+        add_cocotb || { cat "$HOME_DIR/pip.log" >&2; die "cocotb could not be installed for $(uname -s) $(uname -m)."; }
+    fi
 fi
 
 # The simulator loads Python as a shared library, which Debian and Ubuntu package separately.
 libpython() { "$HOME_DIR/venv/bin/python" -c 'import sys, find_libpython as f; sys.exit(not f.find_libpython())'; }
 if ! libpython && have apt-get; then
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        "libpython$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" </dev/null >/dev/null
+        "libpython$("$HOME_DIR/venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" </dev/null >/dev/null
 fi
 libpython || die "this Python has no shared library (libpython), which cocotb needs. Try your system's own python3."
 
