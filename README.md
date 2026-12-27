@@ -50,7 +50,8 @@ axiom mutate fifo
 
 It finds the file that defines `fifo`, the files that one needs, and its tests: `test_fifo.py`,
 in any folder. If it can't find something, it tells you which option to add. In a
-[Tiny Tapeout](https://tinytapeout.com) project, plain `axiom mutate` is enough.
+[Tiny Tapeout](https://tinytapeout.com) project, plain `axiom mutate` checks your top module, and
+`axiom mutate counter` checks a module called `counter` inside it with the same tests.
 
 For each miss you get the line, the change, and a short run of inputs that shows it. Add those
 inputs to your tests, check the output against your spec, and run it again. Axiom also names any

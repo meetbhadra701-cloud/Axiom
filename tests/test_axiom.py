@@ -170,6 +170,44 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("(0.0%)", r.stdout, r.stdout + r.stderr)
         self.assertNotIn("proved", r.stdout, "a wrapper without ports must not make faults look harmless")
 
+    def test_tiny_tapeout_project_with_an_include_file(self):
+        for d in ("rtl", "tb", "spec"):
+            shutil.rmtree(self.dir / d)
+        for d in ("src", "test"):
+            (self.dir / d).mkdir()
+        (self.dir / "info.yaml").write_text('project:\n  top_module:  "c"\n')
+        (self.dir / "src/top.vh").write_text("`define LAST 4'd9\n")
+        (self.dir / "src/project.v").write_text('`include "top.vh"\n' + COUNTER.replace("4'd9", "`LAST"))
+        (self.dir / "test/tb.v").write_text("module tb();\nreg clk, rst, en; wire [3:0] q;\n"
+                                            "c dut(.clk(clk), .rst(rst), .en(en), .q(q));\nendmodule\n")
+        (self.dir / "test/test.py").write_text(GOOD)
+        r = cli("mutate", "--all", cwd=self.dir)
+        self.assertIn("(100.0%)", r.stdout, r.stdout + r.stderr)
+
+    def test_tiny_tapeout_top_names_the_modules_inside(self):
+        for d in ("rtl", "tb", "spec"):
+            shutil.rmtree(self.dir / d)
+        for d in ("src", "test"):
+            (self.dir / d).mkdir()
+        (self.dir / "info.yaml").write_text('project:\n  top_module:  "tt_um_c"\n')
+        (self.dir / "src/c.v").write_text(COUNTER)
+        (self.dir / "src/project.v").write_text("module tt_um_c(input wire clk, rst, en, output wire [3:0] q, output wire z);\n"
+                                                "assign z = 1'b0;\nc u(.clk(clk), .rst(rst), .en(en), .q(q));\nendmodule\n")
+        (self.dir / "test/tb.v").write_text("module tb();\nreg clk, rst, en; wire [3:0] q; wire z;\n"
+                                            "tt_um_c dut(.clk(clk), .rst(rst), .en(en), .q(q), .z(z));\nendmodule\n")
+        (self.dir / "test/test.py").write_text(GOOD)
+        r = cli("mutate", "--all", cwd=self.dir)
+        self.assertIn("For the modules inside it: axiom mutate c", r.stdout, r.stdout + r.stderr)
+        r = cli("mutate", "c", "--all", cwd=self.dir)
+        self.assertIn("(100.0%)", r.stdout, r.stdout + r.stderr)
+        self.assertNotIn("modules inside it", r.stdout)
+
+    def test_missing_include_file_is_named(self):
+        self.write('`include "nowhere.vh"\n' + COUNTER, GOOD)
+        r = cli("mutate", "c", cwd=self.dir)
+        self.assertIn("Include file nowhere.vh not found", r.stdout + r.stderr)
+        self.assertIn("-I FOLDER", r.stdout + r.stderr)
+
     def write(self, rtl, tb):
         (self.dir / "rtl/c.v").write_text(rtl)
         (self.dir / "tb/test_c.py").write_text(tb)

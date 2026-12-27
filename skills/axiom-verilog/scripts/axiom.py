@@ -120,6 +120,8 @@ class Project:
         self.cfg = cfg
         self.params = cfg.get("params", {})
         self.includes = [self._abs(p) for p in cfg.get("include", [])]
+        if len(self.dirs) == 2 and self.dirs[0] not in self.includes:
+            self.includes.append(self.dirs[0])  # the Tiny Tapeout Makefile passes -I../src too
         self.sim = cfg.get("sim", "icarus")
         # design: the module whose outputs count. wrapper: a Verilog testbench that cocotb loads.
         self.design = cfg.get("design", self.mod)
@@ -586,6 +588,9 @@ def simulate(p: Project, py: str, sources: list[Path], work: Path, timeout: floa
 
 def first_failure(log: str) -> str:
     where = re.findall(r'File "([^"]+\.py)", line (\d+)', log)
+    missing = re.search(r"Include file (\S+) not found", log)
+    if missing:  # the errors after it are only a result of this one
+        return f"Include file {missing[1]} not found.\n  Name the folder that holds it: -I FOLDER"
     for line in log.splitlines():
         m = re.search(r"((?:Assertion|Value|Type|Attribute|Name|Import|ModuleNotFound|Syntax)Error(?::.*|$)|error: .*)", line)
         if m:
@@ -818,6 +823,12 @@ def show_mutation(p: Project, res: dict) -> str:
         lines.append(f"  NOT CHECKED  {say_output(o)}")
     if (p.dir / "GAPS.md").exists():
         lines.append(f"Every miss as a table of inputs: {p.rel(p.dir / 'GAPS.md')}")
+    if len(p.dirs) == 2 and p.design == p.mod:  # a Tiny Tapeout top is often only wiring
+        used = set(p.synth)
+        inner = sorted(n for n, fs in p.modules.items() if n != p.mod and used & set(fs))
+        if inner:
+            lines.append(f"This planted faults in {p.mod} only. For the modules inside it: "
+                         + ", ".join(f"axiom mutate {n}" for n in inner[:6]) + (", and more" if len(inner) > 6 else ""))
     return "\n".join(lines)
 
 
