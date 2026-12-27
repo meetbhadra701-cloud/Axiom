@@ -121,6 +121,16 @@ more control. Yosys, its ABC and Icarus Verilog do the hard work inside Axiom to
 I first used the method to audit public benchmarks, in
 [GateTruth](https://arxiv.org/abs/2608.12635) (arXiv:2608.12635).
 
+> **Correction, December 2026.** The version on arXiv says that 72% of the 46 RTLLM v2.0 designs I
+> audited have tests that catch fewer than 95% of the planted faults. The corrected count is
+> **26 of 46 (56.5%)**. The old one also blamed tests for simulations that hung and for faults that
+> were never shown to change an output.
+>
+> The new count depends on resets: it's 22 if a reset in the middle of a run never counts, and 29 if
+> it counts even where a design's description doesn't say what reset does. Here are
+> [the counts](https://github.com/meetbhadra701-cloud/GateTruth/blob/main/external-audit/preregistration/AUTHOR_CHECK_2026-12-26.md#counts-before-and-after)
+> and [the corrected paper's source](https://github.com/meetbhadra701-cloud/GateTruth/tree/main/paper). arXiv may take a few more days to show it.
+
 ## Questions, comments, concerns
 
 Email me at [mbhadra@ucsc.edu](mailto:mbhadra@ucsc.edu), or
